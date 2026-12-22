@@ -215,6 +215,8 @@ struct EditorTextViewTests {
     @Test func thePopoverFollowsItsLineWhileScrolling() async throws {
         let editor = await makeEditor()
         editor.replace(17..<17, with: String(repeating: "\nline", count: 100))
+        // On the Mac inserting text scrolls to its end.
+        editor.scroll(to: 0)
         editor.layOut()
         editor.coordinator.editTimestamp(of: note.lines[2].id)
         let before = editor.model.popoverAnchor

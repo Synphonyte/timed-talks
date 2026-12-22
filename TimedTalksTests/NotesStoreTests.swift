@@ -87,14 +87,12 @@ struct NotesStoreTests {
         let id = try createNote("0", in: store)
         // Later writes are faster, so they would overtake the earlier ones.
         await repository.delayWrites([.milliseconds(60), .milliseconds(30), .zero])
-        async let first: Void = store.flush()
-        await Task.yield()
+        // Changing the selection starts a write at once, without waiting for it.
+        store.select(nil)
         store.replaceText(of: id, with: "1")
-        async let second: Void = store.flush()
-        await Task.yield()
+        store.select(id)
         store.replaceText(of: id, with: "2")
         await store.flush()
-        _ = await (first, second)
         #expect(await repository.log == ["save 0", "save 1", "save 2"])
     }
 
