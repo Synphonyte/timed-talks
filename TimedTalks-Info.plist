@@ -5,5 +5,13 @@
 	<!-- Merged with the generated Info.plist. Allows 120 Hz on iPhones that support it. -->
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
+	<!-- One window only: two windows editing the same note would overwrite each other. -->
+	<key>UIApplicationSceneManifest</key>
+	<dict>
+		<key>UIApplicationSupportsMultipleScenes</key>
+		<false/>
+		<key>UISceneConfigurations</key>
+		<dict/>
+	</dict>
 </dict>
 </plist>

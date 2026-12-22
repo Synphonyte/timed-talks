@@ -1,7 +1,8 @@
+#if os(iOS)
 import SwiftUI
 
-/// M0 only: picks a hard-coded note to present. Replaced by the notes list in M1.
-struct ContentView: View {
+/// M0 only: picks a hard-coded note to present. Reachable from the notes list until M4 replaces it.
+struct PresenterTestView: View {
     @State private var presentedNote: SampleNote?
 
     var body: some View {
@@ -24,5 +25,6 @@ struct ContentView: View {
 }
 
 #Preview {
-    ContentView()
+    PresenterTestView()
 }
+#endif
