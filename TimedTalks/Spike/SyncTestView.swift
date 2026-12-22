@@ -12,6 +12,10 @@ struct SyncTestView: View {
     @State private var repository: SwiftDataNotesRepository?
     @State private var isRunning = false
     @State private var log: [String] = []
+    /// The titles by ID, to check that a reported deletion names a known note.
+    @State private var titles: [Note.ID: String] = [:]
+    /// The note added or received last, which the buttons change.
+    @State private var note: Note?
     /// Whether SwiftData posts these is not documented, but the sync status of M5 depends on it.
     @State private var eventCount = 0
 
@@ -21,6 +25,8 @@ struct SyncTestView: View {
                 Section {
                     if isRunning {
                         Button("Add Note") { addNote() }.disabled(repository == nil)
+                        Button("Edit Latest Note") { editNote() }.disabled(note == nil)
+                        Button("Delete Latest Note") { deleteNote() }.disabled(note == nil)
                     } else {
                         Button("Start") { isRunning = true }
                     }
@@ -56,13 +62,22 @@ struct SyncTestView: View {
                 ModelConfiguration("SyncTest", cloudKitDatabase: .private(Self.cloudContainer)))
             let stored = try await repository.loadAll()
             write("Opened with \(stored.count) notes")
+            for case .readable(let note) in stored.sorted(by: { $0.modifiedAt < $1.modifiedAt }) { remember(note) }
             let changes = try await repository.externalChanges()
             self.repository = repository
             for await change in changes {
                 switch change {
-                case .changed(.readable(let note)): write("✅ Received from another device: \(note.title)")
+                case .changed(.readable(let note)):
+                    write("✅ \(titles[note.id] == nil ? "Received from" : "Changed on") another device: \(note.title)")
+                    remember(note)
                 case .changed(.unreadable): write("❌ Received an unreadable note")
-                case .deleted: write("✅ Deleted on another device")
+                case .deleted(let id):
+                    if let title = titles[id] {
+                        write("✅ Deleted on another device: \(title)")
+                    } else {
+                        write("❌ Deleted on another device, but the ID is unknown: \(id)")
+                    }
+                    if note?.id == id { note = nil }
                 }
             }
         } catch {
@@ -70,13 +85,40 @@ struct SyncTestView: View {
         }
     }
 
+    private func remember(_ note: Note) {
+        self.note = note
+        titles[note.id] = note.title
+    }
+
     private func addNote() {
-        guard let repository else { return }
         let title = "Test at \(Date.now.formatted(date: .omitted, time: .standard))"
+        let new = Note(lines: [NoteLine(text: title, timestamp: TalkTimestamp(minutes: 1))])
+        remember(new)
+        perform("Added here: \(title)") { try await $0.save(new) }
+    }
+
+    private func editNote() {
+        guard var edited = note else { return }
+        edited.replaceText(with: edited.markdown + " (edited)")
+        edited.modifiedAt = .now
+        remember(edited)
+        perform("Edited here: \(edited.title)") { [edited] in try await $0.save(edited) }
+    }
+
+    private func deleteNote() {
+        guard let deleted = note else { return }
+        note = nil
+        perform("Deleted here: \(deleted.title)") { try await $0.delete(id: deleted.id) }
+    }
+
+    private func perform(
+        _ message: String, _ action: @escaping @Sendable (SwiftDataNotesRepository) async throws -> Void
+    ) {
+        guard let repository else { return }
         Task {
             do {
-                try await repository.save(Note(lines: [NoteLine(text: title, timestamp: TalkTimestamp(minutes: 1))]))
-                write("Saved here: \(title)")
+                try await action(repository)
+                write(message)
             } catch {
                 write("❌ \(error)")
             }

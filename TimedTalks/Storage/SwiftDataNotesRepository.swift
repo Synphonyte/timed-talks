@@ -128,7 +128,11 @@ actor SwiftDataNotesRepository: NotesRepository {
                     changed.insert(update.changedPersistentIdentifier)
                 case .delete(let delete as DefaultHistoryDelete<NoteRecord>):
                     changed.remove(delete.changedPersistentIdentifier)
-                    if let id = delete.tombstone[\.id] as? UUID { deleted.append(id) }
+                    if let id = delete.tombstone[\.id] as? UUID {
+                        deleted.append(id)
+                    } else {
+                        Self.logger.error("Another device deleted a note, but the history does not say which one")
+                    }
                 default:
                     break
                 }

@@ -31,12 +31,21 @@ its development environment, which can be reset.
    seconds. Go on without it if it does not appear.
 4. On the second device "Received from another device: Test at …" should appear, usually within a
    minute. If not, leave the app and open it again, which also starts an import.
-5. Repeat it in the other direction.
-6. On both devices note the number next to **Sync notifications received**, and whether the log has
+5. On the first device press **Edit Latest Note**. The second device should say "Changed on another
+   device: Test at … (edited)".
+6. On the first device press **Delete Latest Note**. The second device should say "Deleted on another
+   device: Test at … (edited)". Wait for step 5 to arrive first, or the two may be merged into one.
+7. Repeat steps 3 to 6 in the other direction.
+8. On both devices note the number next to **Sync notifications received**, and whether the log has
    "Import finished" and "Export finished" lines.
 
-**Passed** if the note is reported on both devices, once each, and a device never reports its own notes
-as received. Every line with ❌ is worth reporting, with its text.
+**Passed** if adding, editing and deleting are each reported on the other device with the right title,
+and a device never reports its own changes. An occasional repeated line is fine. Every line with ❌ is
+worth reporting, with its text.
+
+**Deleting matters most.** The app can only tell which note was deleted if the history of the data store
+keeps its ID for deletions that come from iCloud, and only this test shows that. If adding and editing
+work but no deletion is reported within a few minutes, please report that.
 
 **The sync notifications are a separate result.** The sync status planned for M5 uses
 `NSPersistentCloudKitContainer.eventChangedNotification`, and Apple does not document that SwiftData

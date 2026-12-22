@@ -95,6 +95,14 @@ struct NoteTests {
         #expect(String(decoding: data, as: UTF8.self).contains("\"timestamp\":7"))
     }
 
+    // Exit tests are not available on iOS.
+    #if !os(iOS)
+    @Test func negativeTimestampsCannotBeCreated() async {
+        await #expect(processExitsWith: .failure) { _ = TalkTimestamp(minutes: -1) }
+        await #expect(processExitsWith: .success) { _ = TalkTimestamp(minutes: 0) }
+    }
+    #endif
+
     @Test func theDocumentedFormatIsRead() throws {
         let json = """
             {"schemaVersion": 1, "lines": [

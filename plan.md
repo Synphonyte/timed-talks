@@ -694,7 +694,9 @@ Automated (`TimedTalksTests`, Swift Testing; run via `xcodebuild test -scheme Ti
   replace/paste/delete, cut and paste, undo restore, pasted text with `\r\n`, U+2028 and U+2029.
 - `NotesStoreTests`: create/delete/order, debounce and flush, ordered writes, delete with a pending
   save, reload after restart, external changes with and without unsaved local edits, remote delete,
-  own saves are not reported as external changes, a blank note is not saved.
+  own saves are not reported as external changes, a blank note is not saved. The cases with
+  external changes and remote deletes are added in M5 together with that behaviour; until then
+  `NotesRepositoryTests` covers which changes the repository reports.
 - `MarkdownStylerTests`: editor styling keeps source characters, code fence changes restyle following
   lines; presenter rendering hides markers, keeps line count, styles blocks.
 - `TimestampConflictsTests`: single typo too low or too high, duplicate, equally large sets
