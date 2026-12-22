@@ -26,3 +26,7 @@ xcodebuild -project TimedTalks.xcodeproj -scheme TimedTalks -destination 'platfo
 - `TimedTalks/` – app sources and asset catalog. The Xcode project uses file-system synchronized
   groups, so new files added to this folder are picked up automatically.
 - `TimedTalksTests/` – unit tests using Swift Testing.
+
+## License
+
+[MIT](LICENSE) © Synphonyte
