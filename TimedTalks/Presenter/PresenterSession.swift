@@ -73,8 +73,12 @@ struct PresenterSession: Equatable, Sendable {
     // MARK: Layout changes
 
     /// Adopts new row positions of the same text. The time shift stays as it is.
+    ///
+    /// A timestamp whose line has no row in the new layout is left out until the next one: unlike
+    /// when the presenter opens, a running talk must not be stopped by it.
     mutating func relayout(_ newLayout: RowLayout) throws(PresentationTimeline.BuildError) {
-        timeline = try PresentationTimeline(layout: newLayout, minutes: minutes)
+        let known = minutes.indices.map { newLayout.firstRow(ofLine: $0) == nil ? nil : minutes[$0] }
+        timeline = try PresentationTimeline(layout: newLayout, minutes: known)
         let place = virtualPlace ?? PlaceInText(layout: layout, position: virtualPosition)
         virtualPlace = place
         virtualPosition = place.position(in: newLayout)

@@ -306,7 +306,9 @@ rules below apply to both platforms; `UITextView` names stand for their `NSTextV
   note is laid out (`ensureLayout(for: documentRange)`) and the positions of all visual rows are read
   once from top to bottom. Content height comes from the last fragment, not from an estimate. The
   text is read-only and talk notes are short, so this is affordable. Anchors are never computed from
-  estimated positions.
+  estimated positions. If TextKit reports no row for a line with a timestamp, the presenter does not
+  open and names the line. If that happens during a talk, after a rotation or a change of text size,
+  the talk continues without that timestamp until the next layout.
 - Reading positions backwards from the end, or far from the visible area after an edit, is avoided:
   wrong fragment positions were [reported](https://developer.apple.com/forums/thread/756317) there.
 - Nothing may access the text view's `layoutManager` property, because that silently switches the

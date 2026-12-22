@@ -189,7 +189,7 @@ final class PresenterController: NSObject, UITextViewDelegate {
             problem = switch error {
             case .noText: "The note is empty."
             case .conflictingTimestamps: "Some timestamps are not in order."
-            case .missingRow(let line): "The position of line \(line + 1) is not known."
+            case .missingRow(let line): "Line \(line + 1) has a timestamp, but its position could not be determined."
             }
         }
     }

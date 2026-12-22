@@ -13,7 +13,7 @@ struct PresentationTimeline: Equatable, Sendable {
         case noText
         /// Timestamps do not strictly increase from top to bottom.
         case conflictingTimestamps
-        /// The layout has no row for a line with a timestamp. `LineGeometry` prevents this.
+        /// The layout has no row for a line with a timestamp, so its position is not known.
         case missingRow(line: Int)
     }
 

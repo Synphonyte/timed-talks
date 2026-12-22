@@ -8,7 +8,8 @@ import UIKit
 enum LineGeometry {
     struct Measurement {
         var layout: RowLayout
-        /// Lines without a row of their own; the layout contains a guessed one for each.
+        /// Lines for which TextKit reported no row. They are not guessed, since a guessed position
+        /// must never become an anchor of the schedule.
         var missingLines: [Int]
     }
 
@@ -31,20 +32,9 @@ enum LineGeometry {
             return true
         }
 
-        rows.removeAll { $0.height <= 0 }
-        let found = Set(rows.map(\.lineIndex))
-        let missing = lineStarts.indices.filter { !found.contains($0) }
-        for line in missing {
-            let start = lineStarts[line]
-            let index = rows.firstIndex { $0.lineIndex > line } ?? rows.count
-            let top = index > 0 ? rows[index - 1].maxY : textView.textContainerInset.top
-            // Not higher than the next row, so that the centers stay in order.
-            let neighbours = [index - 1, index].filter(rows.indices.contains).map { rows[$0].height }
-            let height = neighbours.min() ?? UIFont.systemFont(ofSize: UIFont.labelFontSize).lineHeight
-            rows.insert(
-                VisualRow(lineIndex: line, characters: start..<start, minY: top, maxY: top + height), at: index)
-        }
-        return Measurement(layout: RowLayout(rows: rows), missingLines: missing)
+        let layout = RowLayout(rows: rows)
+        let found = Set(layout.rows.map(\.lineIndex))
+        return Measurement(layout: layout, missingLines: lineStarts.indices.filter { !found.contains($0) })
     }
 
     /// The rows of one paragraph in content space.

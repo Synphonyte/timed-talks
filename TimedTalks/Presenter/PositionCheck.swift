@@ -7,7 +7,7 @@ struct PositionCheck: Equatable, Sendable {
     static let tolerance: CGFloat = 1
 
     let layout: RowLayout
-    /// Source lines for which the text view reported no row, so that one had to be guessed.
+    /// Source lines for which the text view reported no row.
     let missingLines: [Int]
 
     private(set) var checkedRows: Set<Int> = []

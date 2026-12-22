@@ -105,6 +105,20 @@ struct PresenterSessionTests {
         #expect(session.currentRow(at: 60)?.lineIndex == row)
     }
 
+    @Test func aMissingRowPreventsOpeningButNotContinuing() throws {
+        let complete = RowLayout.lines(40)
+        let incomplete = RowLayout(rows: complete.rows.filter { $0.lineIndex != 10 })
+        #expect(throws: PresentationTimeline.BuildError.missingRow(line: 10)) {
+            try PresenterSession(layout: incomplete, minutes: timestamps([5: 1, 10: 2, 30: 6], count: 40))
+        }
+
+        var session = try session()
+        try session.relayout(incomplete)
+        #expect(session.timeline.anchors.map(\.time) == [0, 60, 360])
+        try session.relayout(complete)
+        #expect(session.timeline.anchors.map(\.time) == [0, 60, 120, 360])
+    }
+
     @Test func theInactivePlaceSurvivesManyRelayouts() throws {
         var session = try session()
         scroll(&session, by: 505, at: 180)
