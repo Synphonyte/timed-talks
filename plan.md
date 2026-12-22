@@ -1,30 +1,32 @@
 # TimedTalks — Implementation Plan
 
-TimedTalks is a Markdown notes app for iPhone and iPad. Notes are edited like in the iOS Notes app,
-each line can carry an optional timestamp in whole minutes, and a presenter mode auto-scrolls a note
-so that timestamped lines reach the upper third of the screen at their scheduled time.
+TimedTalks is a Markdown notes app for iPhone, iPad and Mac. Notes are edited like in the iOS Notes
+app, each line can carry an optional timestamp in whole minutes, and a presenter mode auto-scrolls a
+note so that timestamped lines reach the upper third of the screen at their scheduled time.
 
 ## Goals
 
-- Note management like iOS Notes: list of notes, create, edit, delete, autosave, on iPhone and iPad.
+- Note management like iOS Notes: list of notes, create, edit, delete, autosave, on iPhone, iPad and
+  Mac.
 - Note bodies are plain Markdown.
 - A timestamp in whole minutes can be attached to any line from a gutter next to the line.
 - Presenter mode scrolls a note in sync with elapsed time, interpolated smoothly between timestamped
   lines, and adapts to manual scrolling without persisting those corrections.
 - Notes sync between the user's devices through iCloud.
-- SwiftUI, iOS 18+, Swift 6, Swift Testing. The app stays in the existing `TimedTalks/` and
-  `TimedTalksTests/` folders, which the Xcode project picks up automatically.
+- SwiftUI, iOS 18+, macOS 15+ (Mac Catalyst), Swift 6, Swift Testing. The app stays in the existing
+  `TimedTalks/` and `TimedTalksTests/` folders, which the Xcode project picks up automatically.
 
 ## Out of scope for the first version
 
 Search, folders/tags, sharing/collaboration, attachments, handwriting, rich-text formatting toolbar,
-Markdown file export/import, Recently Deleted, watchOS/macOS/visionOS.
+Markdown file export/import, Recently Deleted, watchOS/visionOS.
 
 ## Key decisions
 
 | Area | Decision | Why |
 | --- | --- | --- |
 | Editor | Custom editor wrapping `UITextView` (TextKit 1, created with `usingTextLayoutManager: false`) in a `UIViewRepresentable`, not SwiftUI `TextEditor` | A gutter aligned to source lines needs line geometry; the focused line needs caret tracking; presenter mode needs direct `contentOffset` control and `UIScrollViewDelegate` hooks that SwiftUI views do not expose. TextKit 1 because TextKit 2 only estimates the position of text that is not laid out yet, and presenter anchors need exact positions for the whole note. |
+| Mac version | Mac Catalyst with the Mac interface idiom ("Optimize for Mac"), same target and bundle ID | The editor, gutter geometry and presenter scrolling are built on `UITextView`/`UIScrollView`; Catalyst reuses them, while a native Mac app needs a second `NSTextView`/`NSScrollView` implementation of the hardest parts. Cost: it feels slightly less native, and needs Mac-specific input handling (see Mac specifics). |
 | Timestamp unit | Whole minutes only, stored as `Int`; every number the user types means minutes | Keeps entry simple and unambiguous. No decimals and no `mm:ss`. |
 | Line identity | Every line has a stable `UUID` and its text and timestamp live in the note model; the text view's string mirrors the model | Timestamps must stay attached to a line while other lines are inserted, split, joined, or deleted. Stable IDs make that precise. |
 | Persistence | SwiftData with iCloud sync (private CloudKit database), behind a `NotesRepository` protocol; one record per note, its lines stored as one encoded value | SwiftData brings sync without a custom sync engine. Keeping the lines together avoids half-synced notes and line-order problems. The protocol keeps the editor and tests independent of SwiftData. |
@@ -125,7 +127,8 @@ Sync behaviour:
 TimedTalks/
   App/
     TimedTalksApp.swift
-    RootView.swift                NavigationSplitView (iPhone: stack, iPad: sidebar + detail)
+    AppCommands.swift             Mac/iPad menu commands and keyboard shortcuts
+    RootView.swift                NavigationSplitView (iPhone: stack, iPad/Mac: sidebar + detail)
   Models/
     Note.swift                    Note, NoteLine, title/preview/markdown derivation
     TalkTimestamp.swift           whole-minutes value, formatting, parsing, validation
@@ -171,20 +174,20 @@ and go through the same save path. Presenter mode receives an immutable snapshot
 the timestamps and never writes back.
 
 The first version supports a single window (`UIApplicationSupportsMultipleScenes` = `NO`). Two iPad
-windows editing the same note would otherwise overwrite each other.
+or Mac windows editing the same note would otherwise overwrite each other.
 
 ## Feature specifications
 
 ### Note list and navigation (iOS Notes as reference)
 
-- Root `NavigationSplitView`: sidebar list on iPad, collapsed stack on iPhone. Selecting a note shows
-  the editor; creating a note selects it and focuses the editor.
+- Root `NavigationSplitView`: sidebar list on iPad and Mac, collapsed stack on iPhone. Selecting a
+  note shows the editor; creating a note selects it and focuses the editor.
 - List ordered by `modifiedAt` descending. Row shows title, a muted preview snippet, and the modified
   date. Empty state when there are no notes.
 - "New note" button in the toolbar creates a blank note. An untouched blank note (no text, no
   timestamps) is discarded when leaving it, like iOS Notes does for a new empty note.
-- Delete via swipe action / context menu, guarded by a confirmation dialog. Deleting the selected note
-  returns to the list (iPhone) or an empty detail placeholder (iPad).
+- Delete via swipe action / context menu / Delete key in the list, guarded by a confirmation dialog.
+  Deleting the selected note returns to the list (iPhone) or an empty detail placeholder (iPad, Mac).
 - Search and folders are intentionally not part of the first version.
 
 ### Editor and line identity
@@ -246,9 +249,10 @@ The editor edits the note's Markdown source in a `UITextView` inside the SwiftUI
 - The popover, anchored to the chip or add button (`.presentationCompactAdaptation(.popover)` so it
   stays a popover on iPhone; falls back to a small sheet if the keyboard makes a popover impractical
   on small screens):
-  - Minutes text field with a number pad, whole minutes only; an existing value is selected for
-    direct typing. When adding, the field starts empty: prefilling the previous line's value would
-    create a duplicate if saved unchanged.
+  - Minutes text field with a number pad (hardware keyboards: anything but digits is rejected; Return
+    saves, Esc cancels), whole minutes only; an existing value is selected for direct typing. When
+    adding, the field starts empty: prefilling the previous line's value would create a duplicate if
+    saved unchanged.
   - ±1 minute steppers next to the field, never below 0. From an empty field they start at the
     nearest timestamp above, otherwise at 0.
   - Save/Add button disabled while the value is not a whole number ≥ 0; inline validation message.
@@ -286,7 +290,8 @@ disabled, so the reason is always visible.
 - Text size can be made larger or smaller at any time. The size is an app-wide setting, separate from
   the editor's text size.
 - The screen must not lock during a talk: `UIApplication.shared.isIdleTimerDisabled` is `true` while
-  the presenter is visible and reset when it closes.
+  the presenter is visible and reset when it closes. On the Mac a `ProcessInfo` activity with
+  `.idleDisplaySleepDisabled` is held for the same time.
 
 #### Rendering
 
@@ -335,11 +340,19 @@ presenter sessions evaluate the base curve with a cumulative time shift as descr
 
 #### Manual scrolling
 
-The user may scroll at any time; the display link stops writing offsets while the user interacts
-(`isTracking`, `isDragging` or `isDecelerating`), the clock keeps running, and the system's
-deceleration runs untouched. The interaction is over when all three are false again, which the
-display link checks each frame. This also covers a finger that only rested on the screen without
-dragging. The session then rebases by adjusting its in-memory timestamps:
+The user may scroll at any time; the display link stops writing offsets while the user interacts, the
+clock keeps running, and the system's deceleration runs untouched. An interaction is detected in two
+ways:
+
+- Touch and trackpad: `isTracking`, `isDragging` or `isDecelerating` is true. This also covers a
+  finger that only rests on the screen without dragging.
+- Mouse wheel, scroll bar and keyboard scrolling, which may not set those flags:
+  `scrollViewDidScroll` reports an offset that the display link did not write. Offset
+  changes caused by relayout (see below) do not count. It ends once the offset has not changed for
+  0.2 s.
+
+The display link checks each frame whether the interaction is over. The session then rebases by
+adjusting its in-memory timestamps:
 
 - The session keeps the note's anchors and a single cumulative time shift $\delta$ (initially 0).
   A line's effective timestamp is $t_k + \delta$, so the presented offset at elapsed time $e$ is
@@ -368,13 +381,27 @@ presenter mode starts again from the stored values with $\delta = 0$.
   `scrollViewShouldScrollToTop`) so tapping the status bar does not jump to the top, as it normally
   would. The custom top bar's Done button and elapsed clock live above the text view and are not part
   of the scroll view.
-- Rotation, Split View resizing, Dynamic Type or presenter text size changes rewrap the text, so an
-  old offset no longer means the same line. They recompute the anchors and rebuild the curve but keep
-  $\delta$; the view then shows `offset(at:)` for the unchanged schedule time. They never rebase. If
-  the view is held below the last anchor, the topmost visible line is kept in place instead.
+- Rotation, window or Split View resizing, Dynamic Type or presenter text size changes rewrap the
+  text, so an old offset no longer means the same line. They recompute the anchors and rebuild the
+  curve but keep $\delta$; the view then shows `offset(at:)` for the unchanged schedule time. They
+  never rebase. If the view is held below the last anchor, the topmost visible line is kept in place
+  instead.
 - Notes without any timestamps can still be presented; the view simply stays at the top with no
   autoscroll.
 - Exiting presenter returns to the editor with the note unchanged.
+
+### Mac specifics
+
+- Project setup: enable Mac Catalyst with "Optimize Interface for Mac", keep the iOS bundle ID (so
+  the Mac uses the same iCloud container), and add the App Sandbox with outgoing network access.
+- Menu commands with shortcuts: New Note (⌘N), Present (⌥⌘P), Add/Edit Timestamp (⌘T), text size (⌘+
+  / ⌘−). They also work with a hardware keyboard on iPad.
+- Presenter: fills the window, which the speaker can put into full screen. Space starts and pauses,
+  Esc closes.
+- Gutter and popover sizes are checked separately, because the Mac idiom does not scale the iPad
+  layout.
+- UIKit code stays inside the text view wrapper, coordinator and presenter controller. If Catalyst
+  turns out not to be good enough, only those need a native Mac version.
 
 ## Milestones
 
@@ -382,11 +409,16 @@ presenter mode starts again from the stored values with $\delta = 0$.
 
 - Throwaway-quality presenter with a hard-coded note and timestamps: TextKit 1 text view, anchors,
   curve, display link, manual scroll and rebase. No storage or editor.
-- Check on a real iPhone and iPad: smoothness at slow reading speed, exact line positions, rotation,
-  a manual scroll during playback.
+- Check on a real iPhone, iPad and Mac: smoothness at slow reading speed, exact line positions,
+  rotation and window resizing, a manual scroll during playback.
+- Mac only: turn on Catalyst; check scrolling with trackpad, mouse wheel, scroll bar and keyboard,
+  that the display stays awake, and that the build launches on macOS 15, 26 and 27. A
+  developer [reported](https://developer.apple.com/forums/thread/836206) that a Catalyst app built
+  with Xcode 27 betas crashed at launch on macOS 26.
 
-**Done when:** the scrolling feels right on both devices, or the presenter design has been adjusted.
-This is the riskiest part of the app, so it comes before anything is built on top of it.
+**Done when:** the scrolling feels right on all three devices, or the presenter design has been
+adjusted. This also confirms Catalyst or switches the plan to a native Mac text view. This is the
+riskiest part of the app, so it comes before anything is built on top of it.
 
 ### M1 — Notes core
 
@@ -398,7 +430,7 @@ This is the riskiest part of the app, so it comes before anything is built on to
 - Unit tests: repository round-trip/delete/unreadable note, store ordering and flush, delete with a
   pending save, title/preview derivation.
 
-**Done when:** notes can be created, edited, deleted and survive relaunch on iPhone and iPad.
+**Done when:** notes can be created, edited, deleted and survive relaunch on iPhone, iPad and Mac.
 
 ### M2 — Custom Markdown editor
 
@@ -428,7 +460,7 @@ and relaunch, and only the focused line offers the add button. Unit tests pass.
   geometry changes, rebase forward/backward/past end and preservation of gaps.
 - `PresenterSession` with session-only timestamp shifts; test that exiting leaves the note unchanged.
 - `PresenterController`: injectable clock, display link loop, manual-scroll detection and rebase,
-  `scrollsToTop` suppression, geometry-change handling, idle timer.
+  `scrollsToTop` suppression, geometry-change handling, keeping the display awake.
 - `PresenterScreen` with rendered Markdown, elapsed clock, Start/Pause, text size and Done button;
   Present button in editor toolbar with the conflict check and alert; presenter rendering shares
   `MarkdownStyler`.
@@ -452,14 +484,16 @@ another; offline edits sync later; typing is never interrupted by an incoming ch
 
 ### M6 — Polish and QA
 
+- Mac pass: menu commands and shortcuts, control sizes, presenter in full screen, sandboxed build.
 - iPad layout refinements, keyboard/caret visibility, dynamic type, accessibility audit of gutter and
   popover, long-note performance check, unreadable-note handling surfaced in UI, README usage notes.
-- Manual QA checklist run on iPhone and iPad simulators/devices.
+- Manual QA checklist run on iPhone, iPad and Mac.
 
 ## Testing and QA
 
 Automated (`TimedTalksTests`, Swift Testing; run via `xcodebuild test -scheme TimedTalks -destination
-'platform=iOS Simulator,name=<simulator name>'`):
+'platform=iOS Simulator,name=<simulator name>'`, and for the Mac with `-destination
+'platform=macOS,variant=Mac Catalyst'`):
 
 - `TalkTimestampTests`: formatting, whole-number parsing, validation, comparison, encoding as an
   integer.
@@ -479,19 +513,21 @@ Automated (`TimedTalksTests`, Swift Testing; run via `xcodebuild test -scheme Ti
 - `PresenterSessionTests`: a note with conflicts is refused; timestamp shifts are session-only; note
   snapshot unchanged after exit.
 
-Manual QA checklist (iPhone and iPad):
+Manual QA checklist (iPhone, iPad and Mac):
 
 - Create, edit, switch, delete notes; autosave survives app relaunch and backgrounding.
 - Gutter add button appears only on the focused line and moves with the caret; popover add/edit/
   remove; invalid input rejected; conflicts shown in red; keyboard does not hide the field.
 - Timestamps stay on the right lines when inserting above, splitting, joining, pasting and deleting.
-- Sync between iPhone and iPad (real devices): create, edit, delete, offline edits, incoming change
-  while the note is open.
+- Sync between iPhone, iPad and Mac (real devices): create, edit, delete, offline edits, incoming
+  change while the note is open.
 - Present is refused with an alert while conflicts exist and works once they are corrected.
 - Presenter: Start/Pause, text size, screen stays awake, smooth motion between lines, correct arrival
   in the upper third, rotation keeps the schedule, manual scroll forward/back then resume, top
   status-bar tap does not jump to top, Done exits without changing timestamps, re-entering starts
   from original values.
+- Mac: menu shortcuts, Space/Esc in the presenter, window resizing while presenting keeps the
+  schedule, mouse wheel scrolling rebases like touch scrolling.
 
 ## Open questions
 
