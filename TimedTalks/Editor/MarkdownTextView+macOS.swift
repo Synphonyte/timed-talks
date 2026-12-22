@@ -21,7 +21,6 @@ struct MarkdownTextView: NSViewRepresentable {
         textView.isVerticallyResizable = true
         textView.isHorizontallyResizable = false
         textView.autoresizingMask = .width
-        textView.minSize = .zero
         textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
         textView.textContainer?.widthTracksTextView = true
         textView.textContainerInset = NSSize(width: 12, height: 12)
@@ -35,7 +34,7 @@ struct MarkdownTextView: NSViewRepresentable {
         coordinator.attach(textView)
         textView.delegate = coordinator
 
-        let scrollView = NSScrollView()
+        let scrollView = EditorScrollView()
         scrollView.hasVerticalScroller = true
         scrollView.documentView = textView
         return (scrollView, textView)
@@ -43,6 +42,23 @@ struct MarkdownTextView: NSViewRepresentable {
 
     /// The text belongs to the text view while it is edited, so nothing is ever assigned here.
     func updateNSView(_ scrollView: NSScrollView, context: Context) {}
+}
+
+/// Keeps the text view at least as high as the visible area, so that a click below a short text
+/// still reaches it.
+private final class EditorScrollView: NSScrollView {
+    private var lastHeight: CGFloat = 0
+
+    override func tile() {
+        super.tile()
+        guard contentSize.height != lastHeight, let textView = documentView as? EditorTextView else { return }
+        // Only then can the height depend on the visible area and not on the text.
+        let wasFilling = textView.frame.height <= lastHeight
+        lastHeight = contentSize.height
+        textView.minSize = NSSize(width: 0, height: lastHeight)
+        if wasFilling { textView.sizeToFit() }
+        textView.setFrameSize(textView.frame.size)
+    }
 }
 
 final class EditorTextView: NSTextView {
@@ -71,6 +87,11 @@ final class EditorTextView: NSTextView {
     }
 
     // MARK: - Layout
+
+    /// The text view does not always keep to its minimum size by itself.
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(NSSize(width: newSize.width, height: max(newSize.height, minSize.height)))
+    }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()

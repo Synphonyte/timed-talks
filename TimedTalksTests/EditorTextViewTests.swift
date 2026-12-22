@@ -102,13 +102,16 @@ struct EditorTextViewTests {
     @Test func theTextFillsTheScrollView() async throws {
         let editor = await makeEditor()
         let scrollView = try #require(editor.textView.enclosingScrollView)
-        for width in [500.0, 300, 700] {
-            scrollView.setFrameSize(NSSize(width: width, height: 400))
+        for (width, height) in [(500.0, 400.0), (300, 400), (300, 250), (700, 600)] {
+            scrollView.setFrameSize(NSSize(width: width, height: height))
             editor.layOut()
-            #expect(editor.textView.frame.width == scrollView.contentSize.width)
-            #expect(editor.textView.frame.height >= scrollView.contentSize.height)
+            // Not higher either, or a short note could be scrolled.
+            #expect(editor.textView.frame.size == scrollView.contentSize)
             #expect(try #require(editor.textView.textContainer).size.width > width - 60)
         }
+        editor.replace(17..<17, with: String(repeating: "\nline", count: 100))
+        editor.layOut()
+        #expect(editor.textView.frame.height > 1000)
         #expect(editor.textView.drawsBackground)
     }
     #endif
