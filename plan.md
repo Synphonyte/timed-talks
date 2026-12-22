@@ -234,10 +234,11 @@ monotone: timestamps are expected to increase down the note; if they do not, anc
 time and positions are clamped to be non-decreasing (so the view never scrolls backwards). Timestamps
 duplicated at the same time collapse to the lowest line's position.
 
-The curve $Y(t)$ is monotone cubic Hermite (PCHIP) interpolation through the anchors, constant before
-the first and after the last anchor. It hits every anchor exactly, has continuous velocity, and
-never overshoots. `offset(at:)` and `invert(offset:)` (binary search on the monotone curve) are pure
-functions.
+The base curve $Y_{\text{base}}(t)$ is monotone cubic Hermite (PCHIP) interpolation through the
+anchors, constant before the first and after the last anchor. It hits every anchor exactly, has
+continuous velocity, and never overshoots. `offset(at:)` and `invert(offset:)` (binary search on the
+monotone curve) are pure functions; presenter sessions evaluate the base curve with a cumulative
+time shift as described below.
 
 #### Driving the scroll
 
@@ -251,22 +252,27 @@ functions.
 The user may scroll at any time; the display link stops writing offsets while the user interacts
 (`scrollViewWillBeginDragging`), the clock keeps running, and the system's deceleration runs
 untouched. When the scroll view comes to rest (`scrollViewDidEndDragging(willDecelerate:)` or
-`scrollViewDidEndDecelerating` with neither dragging nor decelerating), the session rebases:
+`scrollViewDidEndDecelerating` with neither dragging nor decelerating), the session rebases by
+adjusting its in-memory timestamps:
 
-1. Capture the resting offset $y^*$ and elapsed time $t^*$.
-2. Find the schedule time $s$ with $Y(s) = y^*$ by inversion (if $y^*$ is past the last anchor's
-   position, use the last anchor time).
-3. Shift every session timestamp by $\delta = t^* - s$, i.e. adjusted timestamp
-   $t'_k = t_k + \delta$. The position the user left is now exactly where the schedule is at "now";
-   the intervals between upcoming timestamped lines are preserved. Scrolling ahead moves upcoming
-   timestamps earlier, scrolling back pushes them later.
-4. Drop anchors with $t'_k \le t^*$ and rebuild the curve starting from the current point
-   $(t^*, y^*)$ through the remaining shifted anchors. If no anchor lies below $y^*$, the curve stays
-   at $y^*$.
+- The session keeps the note's anchors and a single cumulative time shift $\delta$ (initially 0).
+  A line's effective timestamp is $t_k + \delta$, so the presented offset at elapsed time $e$ is
+  $Y_{\text{base}}(e - \delta)$: shifting all timestamps by the same amount translates the base curve
+  in time without changing its shape.
+- At rest, capture the offset $y^*$ and elapsed time $t^*$. If $y^*$ lies in the curve's position
+  range, find $s$ with $Y_{\text{base}}(s) = y^*$ by inversion and set $\delta = t^* - s$. The position
+  the user left is now exactly where the schedule is at "now", and every upcoming timestamped line
+  keeps its interval relative to that position: scrolling ahead moves upcoming timestamps earlier,
+  scrolling back pushes them later. This works in both directions, including back to the top
+  ($s = 0$).
+- Lines whose effective time is now in the past are simply behind the current position. If the user
+  scrolled below the last anchor's position ($y^* > p_{\text{last}}$), nothing is scheduled below, so
+  the view is held at $y^*$ until the next manual scroll; scrolling back into the curve's range
+  rebases normally.
 
-The adjusted timestamps live only in the presenter session; leaving presenter mode discards them and
-the stored note still has the original timestamps. Re-entering presenter mode starts again from the
-stored values.
+The adjusted timestamps live only in the presenter session (base anchors plus the session shift);
+leaving presenter mode discards them and the stored note keeps the original timestamps. Re-entering
+presenter mode starts again from the stored values with $\delta = 0$.
 
 #### Top bar touch and other details
 
@@ -343,7 +349,8 @@ Automated (`TimedTalksTests`, Swift Testing; run via `xcodebuild test -scheme Ti
 - `MarkdownStylerTests`: editor styling keeps source characters; presenter rendering hides markers,
   keeps line count, styles blocks.
 - `PresentationTimelineTests`: exact anchor hits, monotone PCHIP values, clamping, start/end hold,
-  duplicates, out-of-order normalisation, inversion round-trips, rebase cases and gap preservation.
+  duplicates, out-of-order normalisation, inversion round-trips, rebase cases (forward, backward, to
+  top, past end) and gap preservation.
 - `PresenterSessionTests`: timestamp shifts are session-only; note snapshot unchanged after exit.
 
 Manual QA checklist (iPhone and iPad):
@@ -359,8 +366,8 @@ Manual QA checklist (iPhone and iPad):
 ## Open questions
 
 1. **Timestamp granularity:** is a fractional minute like `2.5` enough (default, decimal minutes
-   with decimal pad), or should `mm:ss` entry also be accepted? Current plan stores minutes as
-   `Double` and accepts both formats on input.
+   with decimal pad), or should `mm:ss` entry also be accepted? The plan stores minutes as `Double`
+   and accepts decimal minutes only; `mm:ss` parsing would be a small addition to `TalkTimestamp`.
 2. **Unfocused timestamps:** default shows chips on all timestamped lines (dimmed). Should they only
    appear for the focused line as literally specified? Easy to flip in `GutterOverlay` filtering.
 3. **Presenter controls:** default top bar shows elapsed time and Done only. Add Pause/Resume (frozen
