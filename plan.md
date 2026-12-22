@@ -71,7 +71,8 @@ struct TalkTimestamp: Codable, Hashable, Sendable, Comparable {
 - A document always contains at least one line. `"a\n"` is two lines, so the line list and the
   newline-separated text always have the same count.
 - Timestamps are metadata, never embedded in the Markdown text, so the note remains clean Markdown
-  and timestamps can be added/removed without touching the text or undo history.
+  and timestamps can be added/removed without touching the text. These changes can be undone (see
+  Gutter and timestamps).
 
 ### Persistence and iCloud sync
 
@@ -124,7 +125,8 @@ Sync behaviour:
 - Without an iCloud account or network the app works normally on local data and syncs later.
 - Changes from other devices update the list. The open note is updated too, unless it has unsaved
   local edits, in which case the local version is saved and wins. The caret stays on its line (by
-  line ID) and the undo history of that note is cleared.
+  line ID; if that line was deleted, it moves to the end of the nearest remaining line above, or to
+  the start of the note) and the undo history of that note is cleared.
 - If the same note was edited on two devices while offline, one version wins as a whole; edits are
   not merged.
 - If the open note is deleted on another device, the editor closes as after a local delete. A running
@@ -151,17 +153,17 @@ TimedTalks/
     NotesListView.swift
     NoteRowView.swift
   Editor/
-    NoteEditorScreen.swift        SwiftUI host: toolbar, editor, gutter overlay, timestamp popover
+    NoteEditorScreen.swift        SwiftUI host: toolbar, editor, timestamp popover
     NoteEditorModel.swift         working copy of a note, timestamp edits, line reconciliation
     LineIdentityReconciler.swift  pure text-change -> line ID/timestamp remapping
     EditorCoordinator.swift       shared: edits to model, caret line, geometry reporting
     MarkdownTextView+iOS.swift    UITextView wrapper and delegate (editing and presenting)
     MarkdownTextView+macOS.swift  NSTextView in NSScrollView, wrapper and delegate (editing)
     LineGeometry.swift            line ranges <-> content-space rects, focused line, visual rows
-    GutterOverlay.swift           SwiftUI chips and add button positioned from reported geometry
+    GutterView.swift              SwiftUI chips and add button, hosted inside the scrolling content
     TimestampPopover.swift        add/edit/remove minutes
     MarkdownStyler.swift          line-based Markdown styling for editor and presenter
-  Presenter/                      screen and controller are compiled for iOS only
+  Presenter/                      screen and controller inside #if os(iOS)
     PresenterScreen.swift         full-screen view + top bar (elapsed time, Start/Pause, text size, Done)
     PresenterController.swift     clock, display link, scroll delegation, lifecycle
     PresentationTimeline.swift    pure schedule math (anchors, current position, inversion, rebase)
@@ -270,9 +272,11 @@ rules below apply to both platforms; `UITextView` names stand for their `NSTextV
 
 - Left gutter (48 pt; text starts at 56 pt so it never runs under it). On iOS this is the left text
   container inset; `NSTextView` only has a symmetric inset, so the Mac version shifts the text
-  container origin and width instead. A SwiftUI overlay draws gutter items from geometry the
-  coordinator reports: for each visible source line its rect in the scroll view's coordinate space,
-  updated by the viewport layout callbacks (see Line geometry) and on selection change.
+  container origin and width instead. The gutter items are SwiftUI views hosted inside the text
+  view's scrolling content, on both platforms, and placed in content coordinates. They therefore move
+  with the text by themselves and cannot lag behind while scrolling. The viewport layout callbacks
+  (see Line geometry) add and place the items of lines that become visible; text, timestamp and
+  selection changes update them.
 - Focused line = the line containing the caret's active end (`textViewDidChangeSelection`); if the
   selection spans lines, the line of the end of the selection. The add button is shown while the text
   view is first responder. Opening the popover moves first responder to its field, so the focused
@@ -301,13 +305,18 @@ rules below apply to both platforms; `UITextView` names stand for their `NSTextV
     (cap the gutter font scaling).
 - Timestamp display/parsing lives in `TalkTimestamp` with unit tests: whole numbers only (including
   the locale's digits), rejects negative, decimal, `mm:ss`, out-of-range and empty input.
+- Adding, changing and removing a timestamp are registered with the text view's undo manager, in the
+  same order as text edits, so an accidental removal can be undone directly. The undo entry refers to
+  the line by its index, which is correct again once all later edits have been undone.
 - Timestamps must strictly increase down the note. Conflicts never block typing or saving, but they
   block presenting until they are corrected (see Presenter mode). The largest set of timestamps that
-  strictly increases in document order counts as correct (earlier lines win ties), and every other
-  timestamp is a conflict and shown in red. So one typo (`1` instead of `5`) marks only that line,
-  and of two lines with the same minute the lower one is marked. The popover says what is wrong, e.g.
-  "Not later than line 12 (4 min)". Conflicts are computed by `TimestampConflicts`, never stored, and
-  update immediately when a timestamp or the line order changes.
+  strictly increases in document order counts as correct (if several sets are equally large, the one
+  with the earliest lines: compare their line numbers in order, the smaller first difference wins),
+  and every other timestamp is a conflict and shown in red. So one typo (`1` instead of `5`) marks
+  only that line, and of two lines with the same minute the lower one is marked. The popover says
+  what is wrong, e.g. "Not later than line 12 (4 min)". Conflicts are computed by
+  `TimestampConflicts`, never stored, and update immediately when a timestamp or the line order
+  changes.
 
 ### Presenter mode (iPhone and iPad)
 
@@ -355,13 +364,15 @@ instead of guessing an order. An implicit start anchor at time 0 is the first ro
 a line has an explicit timestamp of 0, which then is the start.
 
 The current position $R(t)$ is the linear interpolation between the anchors and stays at the last
-anchor after the last timestamp. The *current row* is the visual row closest to $R(t)$. Rows, not
+anchor after the last timestamp. The *current row* is the visual row whose center is closest to
+$R(t)$; exactly between two rows it is the upper one, and rows without height are skipped. Rows, not
 lines, are used so that the text also moves on within a long wrapped paragraph. `position(at:)` and
 `time(at:)` (the inverse within the range of the anchors) are pure functions.
 
 #### Reading zone and steps (`ScrollStepper`, pure and unit-tested)
 
-Let $H$ be the viewport height and $C$ the height of the text.
+Let $H$ be the usable viewport height, without top bar and safe areas, and $C$ the height of the text
+without the empty space added below it.
 
 - The text stands still as long as the center of the current row is above the lower third of the
   screen, i.e. less than $\tfrac{2}{3}H$ below the top of the viewport.
@@ -375,10 +386,13 @@ Let $H$ be the viewport height and $C$ the height of the text.
 - No step starts while another one is moving. Afterwards the rule is simply checked again. The target
   is always taken from the row that is current at that moment, so even very dense text cannot fall
   behind.
-- At the start the text is at the top and the current row moves down from there, so the first step
-  comes later than the following ones. If an explicit timestamp of 0 is on a line further down, the
-  presenter opens with that line at the upper third (or at the top, if it is already above the lower
-  third there).
+- After a manual scroll no step starts for a grace period of 2 s (a constant, to be tuned in M0).
+  Otherwise the text could jump away at once, for example when the user grabs it during a step and
+  the current row is still past the mark on release.
+- The start position is set instantly when the presenter opens, before Start is tapped. The text is
+  at the top and the current row moves down from there, so the first step comes later than the
+  following ones. If an explicit timestamp of 0 is on a line further down, the presenter opens with
+  that line at the upper third (or at the top, if it is already above the lower third there).
 - After the last timestamp the text stands still.
 
 A timestamped line is therefore not at a fixed height at its time. It is visible, above the lower
@@ -386,9 +400,10 @@ third, or is just being scrolled up.
 
 #### Driving the scroll
 
-- A `CADisplayLink` on the main run loop in `.common` mode asks the stepper each frame and sets
-  `contentOffset` directly (`animated: false`), but only while a step is moving. The clock is
-  injectable so tests can drive time deterministically.
+- A `CADisplayLink` on the main run loop in `.common` mode runs as long as the presenter is visible,
+  also before Start and while paused. Each frame it checks for the end of an interaction and asks the
+  stepper whether a step is due. It writes `contentOffset` (directly, `animated: false`) only while a
+  step is moving. The clock is injectable so tests can drive time deterministically.
 - Elapsed time uses a monotonic clock (`ContinuousClock`), starts with the Start button and excludes
   paused time.
 
@@ -410,18 +425,22 @@ adjusting its in-memory timestamps:
 - The session keeps the note's anchors and a single cumulative time shift $\delta$ (initially 0). A
   line's effective timestamp is $t_k + \delta$, so the current position at elapsed time $e$ is
   $R(e - \delta)$.
-- "Now" keeps its height on the screen while the text moves underneath: if the current position was
-  $R_0$ when the interaction began and the offset changed by $\Delta$, the new current position is
-  $R_0 + \Delta$. With the elapsed time $t^*$ at rest, $\delta = t^* - \text{time}(R_0 + \Delta)$.
+- "Now" keeps its height on the screen while the text moves underneath. For this the session tracks a
+  *virtual position* $V$:
+  - When an interaction begins, $V = R(e - \delta)$ if the schedule is active. If it is inactive (see
+    below), $V$ keeps its previous value.
+  - While the text is scrolled, every change of the offset is added to $V$.
+  - At rest, at elapsed time $t^*$: if $V$ is within the range of the anchors, the schedule is active
+    with $\delta = t^* - \text{time}(V)$. Otherwise it is inactive: $\delta$ is not changed, no steps
+    start, and $V$ is kept, so that scrolling back later returns to exactly the right place.
+- The range is left when scrolling below the last timestamped line or above a line with timestamp 0.
 - So scrolling ahead moves upcoming timestamps earlier, scrolling back pushes them later, by exactly
   the text that was scrolled, and the intervals between upcoming timestamps stay the same. A small
-  nudge has a small effect, and no step follows immediately, because the current row is still where
-  it was on the screen.
+  nudge has a small effect.
 - Time spent touching the text does not count: holding a finger on it holds the schedule.
-- Scrolling back until the text is at the very top makes the first row current, so the talk starts
-  over (the elapsed clock keeps running).
-- If the new position is outside the range of the anchors, below the last timestamped line or
-  above a line with timestamp 0, nothing is scheduled there. The text then stands still until the user scrolls back into the range.
+- Scrolling to the very top is no special case: the current row keeps its height on the screen and is
+  then somewhere on the first screen, not necessarily the first row. To start over, close and reopen
+  the presenter.
 
 The adjusted timestamps live only in the presenter session (base anchors plus the session shift);
 leaving presenter mode discards them and the stored note keeps the original timestamps. Re-entering
@@ -437,14 +456,19 @@ presenter mode starts again from the stored values with $\delta = 0$.
   the text, so an old offset no longer means the same line. They recompute rows and anchors but keep
   $\delta$ and never rebase. The current row keeps its relative height on the screen, limited to the
   range from upper to lower third unless the text is at the top; a step that was moving ends there
-  with the row at the upper third. If nothing is scheduled at the current position, the topmost
-  visible line is kept in place instead.
+  with the row at the upper third. If the schedule is inactive, the topmost visible line is kept in
+  place instead, and $V$ is converted to the new layout: it stays at the same character, or at the
+  same distance below the text.
 - Notes without any timestamps can still be presented; the view simply stands still and is scrolled
   by hand.
 - Exiting presenter returns to the editor with the note unchanged.
 
 ### Mac specifics
 
+- Platform-specific files are wrapped in `#if os(iOS)` or `#if os(macOS)` as a whole, since every
+  file of a multiplatform target is compiled for both. The pure presenter types
+  (`PresentationTimeline`, `ScrollStepper`, `PresenterSession`) stay unguarded, so their tests also
+  run on the Mac.
 - One multiplatform target with native macOS as a destination, macOS 27+, and the same bundle ID, so
   all devices use the same iCloud container. Mac Catalyst and "Designed for iPad" on the Mac are
   turned off, otherwise the iPad version with presenter mode would also be offered there.
@@ -452,7 +476,7 @@ presenter mode starts again from the stored values with $\delta = 0$.
   notification entitlements.
 - Shared with iOS: models, storage and sync, notes list, line reconciliation, conflict check,
   Markdown styling (fonts and colours through small platform aliases), line geometry
-  (`NSTextLayoutManager` exists on both), gutter overlay and popover.
+  (`NSTextLayoutManager` exists on both), gutter views and popover.
 - Written for the Mac: the `NSTextView` wrapper and its delegate. Automatic quote, dash and text
   replacements arrive as ordinary edits and go through the reconciler.
 - There is no Present button. Conflicting timestamps are still shown in red, so a talk is ready when
@@ -468,9 +492,9 @@ presenter mode starts again from the stored values with $\delta = 0$.
 - Throwaway-quality presenter with a hard-coded note and timestamps: TextKit 2 text view, current row
   estimate, steps, manual scroll and rebase. No storage or editor.
 - Check on a real iPhone and iPad: readability while actually speaking, smoothness and duration of a
-  step, size of the reading zone (also in landscape on iPhone, where only a few rows fit), exact line
-  positions, rotation and window resizing, a manual scroll during playback by touch, trackpad and
-  mouse wheel.
+  step, grace period after a manual scroll, size of the reading zone (also in landscape on iPhone,
+  where only a few rows fit), exact line positions, rotation and window resizing, a manual scroll
+  during playback by touch, trackpad and mouse wheel.
 - Check TextKit 2 with a long note and mixed fonts: every row's position computed up front matches
   its position once it is on screen (within 1 pt), content height and offset do not jump while
   scrolling, both also after rotation and text size changes. Include the first line and a blank last
@@ -496,7 +520,8 @@ comes before anything is built on top of it.
 ### M2 — Custom Markdown editor
 
 - Replace `TextEditor` with `MarkdownTextView` + `EditorCoordinator` + `LineGeometry`, first on iOS,
-  then the `NSTextView` version for the Mac.
+  then the `NSTextView` version for the Mac. Both are created with `usingTextLayoutManager: true`, so
+  TextKit 2 does not depend on a default.
 - Implement `MarkdownStyler` for the editor subset and wire styling to changed lines.
 - Implement `LineIdentityReconciler` with all edit/join/split/undo/cut-paste rules and tests.
 - Guardrails: never reset text while editing, styling does not touch characters or undo history.
@@ -506,8 +531,8 @@ renders, and reconciler tests pass, on iPhone, iPad and Mac.
 
 ### M3 — Gutter and timestamps
 
-- `NoteEditorModel` timestamp operations, `TimestampConflicts` with tests, `GutterOverlay` positioned
-  from coordinator geometry, focused-line tracking, add button, chips, red conflict chips,
+- `NoteEditorModel` timestamp operations, `TimestampConflicts` with tests, `GutterView` positioned
+  from coordinator geometry, focused-line tracking, add button, chips, red conflict chips, undo,
   `TimestampPopover` add/edit/remove with validation.
 - Persistence of timestamps through the normal save path, `TalkTimestamp` parsing/formatting tests,
   accessibility labels.
@@ -567,23 +592,29 @@ Automated (`TimedTalksTests`, Swift Testing; run via `xcodebuild test -scheme Ti
   save, reload after restart, external changes with and without unsaved local edits, remote delete.
 - `MarkdownStylerTests`: editor styling keeps source characters, code fence changes restyle following
   lines; presenter rendering hides markers, keeps line count, styles blocks.
-- `TimestampConflictsTests`: single typo too low or too high, duplicate, first line wins, no
-  conflicts.
+- `TimestampConflictsTests`: single typo too low or too high, duplicate, equally large sets
+  (`[2, 3, 1, 2]` keeps the first two), no conflicts.
 - `PresentationTimelineTests`: exact anchor hits, linear in between, start and end hold, explicit
-  timestamp 0, rejected conflicts, inversion round-trips, rebase cases (forward, backward, to top,
-  past end, small nudge) and gap preservation.
+  timestamp 0, rejected conflicts, inversion round-trips, rebase cases (forward, backward, small
+  nudge) and gap preservation.
 - `ScrollStepperTests`: stands still inside the zone, steps exactly at the lower third, lands at the
   upper third, last row reaches the upper third, long wrapped paragraph steps by row, dense text
-  never falls behind, no overlapping steps, cancelled step, no step right after a manual scroll,
+  never falls behind, no overlapping steps, cancelled step, no step during the grace period after a
+  manual scroll, current row exactly between two rows, start position with timestamp 0 further down,
   geometry change keeps the schedule time.
-- `PresenterSessionTests`: a note with conflicts is refused; timestamp shifts are session-only; note
-  snapshot unchanged after exit.
+- `PresenterSessionTests`: a note with conflicts is refused; scrolling to the top rewinds partially
+  as the formula says; scrolling below the last timestamped line and back, in one and in several
+  scrolls, returns to the original position, likewise above a line with timestamp 0; no steps while
+  inactive; $V$ survives a layout change; timestamp shifts are session-only; note snapshot unchanged
+  after exit.
 
 Manual QA checklist (iPhone, iPad and Mac):
 
 - Create, edit, switch, delete notes; autosave survives app relaunch and backgrounding.
 - Gutter add button appears only on the focused line and moves with the caret; popover add/edit/
   remove; invalid input rejected; conflicts shown in red; keyboard does not hide the field.
+- Gutter chips move exactly with the text while scrolling fast, on iPhone, iPad and Mac.
+- Undo and redo after adding, changing and removing a timestamp, mixed with text edits.
 - Timestamps stay on the right lines when inserting above, splitting, joining, pasting and deleting.
 - Sync between iPhone, iPad and Mac (real devices): create, edit, delete, offline edits, incoming
   change while the note is open.
@@ -600,7 +631,7 @@ Manual QA checklist (iPhone, iPad and Mac):
 1. **Marking the current row:** the position on the screen no longer shows whether the speaker is on
    time. Default shows no marker. A subtle marker at the estimated current row would show it.
 2. **Unfocused timestamps:** default shows chips on all timestamped lines (dimmed). Should they only
-   appear for the focused line as literally specified? Easy to flip in `GutterOverlay` filtering.
+   appear for the focused line as literally specified? Easy to flip in `GutterView` filtering.
 3. **Text after the last timestamp:** default holds at the last timestamped line, so longer text
    below it needs manual scrolling. Hint in the editor to add a timestamp near the end instead?
 4. **Markdown rendering:** line-based subset renderer without dependencies (default) vs adding
