@@ -329,7 +329,7 @@ rules below apply to both platforms; `UITextView` names stand for their `NSTextV
   once from top to bottom. Content height comes from the last fragment, not from an estimate. The
   text is read-only and talk notes are short, so this is affordable. Anchors are never computed from
   estimated positions. If TextKit reports no row for a line with a timestamp, the presenter does not
-  open and names the line. If that happens during a talk, after a rotation or a change of text size,
+  open and names the line; a later layout that has the row solves it. If that happens during a talk, after a rotation or a change of text size,
   the talk continues without that timestamp until the next layout.
 - Reading positions backwards from the end, or far from the visible area after an edit, is avoided:
   wrong fragment positions were [reported](https://developer.apple.com/forums/thread/756317) there.
@@ -417,7 +417,8 @@ disabled, so the reason is always visible.
   from there. Scrolling while paused rebases against the frozen time. Leaving and re-entering
   restarts.
 - Text size can be made larger or smaller at any time. The size is an app-wide setting, separate from
-  the editor's text size.
+  the editor's text size and independent of Dynamic Type: it is chosen for the distance to the device
+  while speaking, and the text must not rewrap during a talk because of a system setting.
 - The screen must not lock during a talk: `UIApplication.shared.isIdleTimerDisabled` is `true` while
   the presenter is visible and reset when it closes.
 - Leaving the app during a talk (a call, Control Centre, another app) does not stop the talk: the
@@ -454,7 +455,7 @@ shift $\delta$ next to the elapsed time. Nothing is marked in the text.
   characters are hidden, but the line count stays 1:1 with the source lines so line indices, geometry
   and timestamps map directly.
 - List items hang: wrapped rows align with the text behind the bullet or number. Nested items and
-  quotes are indented, quotes are also in the secondary colour. A code fence becomes a blank row and a
+  quotes are indented, quotes with everything in them are also in the secondary colour. A code fence becomes a blank row and a
   rule a short dash line. The indentation is limited, so that large text still fits on an iPhone.
 - Supported subset (line renderer): ATX headings, emphasis/strong/strikethrough, inline code, fenced
   code blocks, unordered/ordered list items, block quotes, thematic breaks. Full CommonMark is not a
@@ -576,8 +577,7 @@ presenter mode starts again from the stored values with $\delta = 0$.
   `scrollViewShouldScrollToTop`) so tapping the status bar does not jump to the top, as it normally
   would. The custom top bar's Done button and elapsed clock live above the text view and are not part
   of the scroll view.
-- Rotation, window or Split View resizing on iPad, Dynamic Type or presenter text size changes rewrap
-  the text, so an old offset no longer means the same line. They recompute rows and anchors but keep
+- Rotation, window or Split View resizing on iPad and changes of the presenter's text size rewrap the text, so an old offset no longer means the same line. They recompute rows and anchors but keep
   $\delta$ and never rebase. The current row keeps its relative height on the screen, limited to the
   range from upper to lower third unless the text is at the top; a step that was moving ends there
   with the row at the upper third. If the schedule is inactive, the topmost visible line is kept in
@@ -735,7 +735,7 @@ Automated (`TimedTalksTests`, Swift Testing; run via `xcodebuild test -scheme Ti
   fonts and indentation.
 - `PresenterControllerTests` (iOS): a real text view with a clock and frames controlled by the test:
   stands still and steps in 1.2 s, pause, manual scroll and the shift shown, rotation and text size,
-  return from the background, no scroll to top.
+  return from the background, a new layout after a shift or with missing rows, no scroll to top.
 - `EditorTextViewTests`: a real text view in a window on iOS and macOS uses TextKit 2, and edits, other
   line breaks, undo and redo reach the note with the right timestamps; timestamps are
   undone in order with the text; only the focused line offers the add button; the first conflict is shown; a new note gets the focus; on

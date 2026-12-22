@@ -23,7 +23,7 @@ struct PresenterRendererTests {
     @Test(arguments: [
         ("# Title", "Title"), ("#", ""), ("a **b** *c* ~~d~~ `e`", "a b c d e"), ("***b***", "b"),
         ("- one", "•\tone"), ("  * *one*", "•\tone"), ("12. one", "12.\tone"), ("- ", "•\t"),
-        ("> quote", "quote"), ("> - a", "•\ta"), ("---", "———"), ("\\*a\\*", "*a*"), ("2 * 3 * 4", "2 * 3 * 4"),
+        ("> quote", "quote"), ("> - a", "•\ta"), ("---", "———"), ("> ---", "———"), ("> # a", "a"), ("\\*a\\*", "*a*"), ("2 * 3 * 4", "2 * 3 * 4"),
         ("👩‍🚀 *é*", "👩‍🚀 é"), ("", ""), ("  text", "text"),
     ])
     func markersAreHidden(source: String, expected: String) {
@@ -37,6 +37,15 @@ struct PresenterRendererTests {
     @Test(arguments: ["", "\n", "# a\n\n- b\n---\n```\nc\n```\n> d\n", "```", "a\n```\n"])
     func everySourceLineStaysOneParagraph(source: String) {
         #expect(render(source).string.components(separatedBy: "\n").count == source.sourceLines.count)
+    }
+
+    @Test(arguments: ["> a", "> # a", "> - a", "- > a", "> ---"])
+    func everythingInAQuoteIsMuted(source: String) {
+        let text = render(source)
+        for location in 0..<text.length {
+            #expect(text.attribute(.foregroundColor, at: location, effectiveRange: nil) as? PlatformColor == .mutedText)
+        }
+        #expect(render("# a").attribute(.foregroundColor, at: 0, effectiveRange: nil) as? PlatformColor == .mainText)
     }
 
     @Test func fontsFollowTheTextSize() throws {

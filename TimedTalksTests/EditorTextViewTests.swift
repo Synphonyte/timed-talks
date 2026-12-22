@@ -237,6 +237,16 @@ struct EditorTextViewTests {
         #expect(editor.note.lines.map(\.timestamp?.minutes) == [1, 5])
     }
 
+    @Test func onlyANoteWithoutConflictsCanBePresented() async {
+        let editor = await makeEditor()
+        #expect(editor.coordinator.checkForPresenting() == .ready(editor.note))
+        editor.setTimestamps([1: 7])
+        #expect(editor.coordinator.checkForPresenting() == .conflicts(1))
+        editor.setTimestamps([1: 3])
+        #expect(editor.coordinator.checkForPresenting() == .ready(editor.note))
+        #expect(editor.note.lines.map(\.timestamp?.minutes) == [1, 3, 5])
+    }
+
     /// The "Show" button of the alert that refuses to present.
     @Test func theFirstConflictIsShown() async throws {
         let editor = await makeEditor()

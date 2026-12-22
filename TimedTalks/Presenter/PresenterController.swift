@@ -10,11 +10,12 @@ final class PresenterController: NSObject, UITextViewDelegate {
     private(set) var elapsedSeconds = 0
     private(set) var isRunning = false
     private(set) var shiftDisplay = ShiftDisplay.hidden
-    /// Set if the note cannot be presented.
+    /// Set as long as the note cannot be presented.
     private(set) var problem: String?
 
     @ObservationIgnored private let lines: [NoteLine]
     @ObservationIgnored private let now: () -> TimeInterval
+    @ObservationIgnored private let measure: Measure
     /// Where the source lines begin in the rendered text, whose markup is hidden.
     @ObservationIgnored private var lineStarts: [Int] = []
     @ObservationIgnored private var textSize: CGFloat = 0
@@ -47,10 +48,19 @@ final class PresenterController: NSObject, UITextViewDelegate {
 
     private static let quietPeriod: TimeInterval = 0.2
 
-    /// - Parameter now: Seconds of a monotonic clock.
-    init(note: Note, now: @escaping () -> TimeInterval = PresenterController.systemClock()) {
+    /// Reads the row positions of a text view whose source lines begin at the given offsets.
+    typealias Measure = @MainActor (UITextView, [Int]) -> LineGeometry.Measurement?
+
+    /// - Parameters:
+    ///   - now: Seconds of a monotonic clock.
+    ///   - measure: Replaced in tests to have rows missing.
+    init(
+        note: Note, now: @escaping () -> TimeInterval = PresenterController.systemClock(),
+        measure: @escaping Measure = { LineGeometry.measure($0, lineStarts: $1) }
+    ) {
         lines = note.lines
         self.now = now
+        self.measure = measure
         super.init()
     }
 
@@ -136,7 +146,7 @@ final class PresenterController: NSObject, UITextViewDelegate {
         guard let textView else { return }
         isLayingOut = true
         defer { isLayingOut = false }
-        guard let measurement = LineGeometry.measure(textView, lineStarts: lineStarts) else {
+        guard let measurement = measure(textView, lineStarts) else {
             problem = "The text view is not using TextKit 2."
             return
         }
@@ -150,7 +160,10 @@ final class PresenterController: NSObject, UITextViewDelegate {
             let offset = try place(layout, oldViewport: oldViewport)
             textView.contentOffset.y = offset
             knownOffset = textView.contentOffset.y
+            problem = nil
         } catch {
+            // The session still has the last layout that worked, and the next one continues from there.
+            viewport = oldViewport
             problem = switch error {
             case .noText: "The note is empty."
             case .conflictingTimestamps: "Some timestamps are not in order."
@@ -241,7 +254,7 @@ final class PresenterController: NSObject, UITextViewDelegate {
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         // While the size changes, the text view moves the offset itself.
-        guard !isLayingOut, !isWritingOffset, scrollView.bounds.size == laidOutSize else { return }
+        guard problem == nil, !isLayingOut, !isWritingOffset, scrollView.bounds.size == laidOutSize else { return }
         let distance = scrollView.contentOffset.y - knownOffset
         guard distance != 0 else { return }
         knownOffset = scrollView.contentOffset.y

@@ -100,6 +100,87 @@ struct PresenterControllerTests {
         }
     }
 
+    @Test func aNewLayoutKeepsAShiftWhileTheTalkRuns() throws {
+        let presenter = Presenter()
+        presenter.controller.toggleRunning()
+        presenter.run(seconds: 5 * 60)
+        // One section back, which is one minute.
+        presenter.textView.contentOffset.y -= try presenter.top(ofLine: 4 * 13) - presenter.top(ofLine: 3 * 13)
+        presenter.run(seconds: 1)
+        #expect(presenter.controller.shiftDisplay == .minutes(1))
+        for size in [CGSize(width: 700, height: 330), CGSize(width: 390, height: 600)] {
+            presenter.textView.frame.size = size
+            presenter.textView.layoutIfNeeded()
+            presenter.run(seconds: 1)
+            #expect(presenter.controller.shiftDisplay == .minutes(1))
+        }
+        // The heading for minute 7 is reached at minute 8, give or take the rounding of the offset.
+        presenter.run(seconds: 8 * 60 - presenter.time)
+        let top = try presenter.top(ofLine: 6 * 13) - presenter.offset
+        #expect(top > 0 && top < 450)
+    }
+
+    @Test func aMovingStepIsFinishedWhilePaused() {
+        let presenter = Presenter()
+        presenter.controller.toggleRunning()
+        for _ in 0..<(300 * 60) where presenter.offset == 0 { presenter.frame() }
+        presenter.run(seconds: 0.3)
+        let start = presenter.offset
+        #expect(start > 0 && start < 150)
+        presenter.controller.toggleRunning()
+        presenter.run(seconds: 2)
+        let end = presenter.offset
+        #expect(end > start + 50)
+        presenter.run(seconds: 60)
+        #expect(presenter.offset == end)
+    }
+
+    @Test func aMissingRowPreventsOpeningUntilItIsFound() {
+        let presenter = Presenter(missingLines: [13])
+        #expect(presenter.controller.problem != nil)
+        presenter.missingLines = []
+        presenter.textView.frame.size.width = 500
+        presenter.textView.layoutIfNeeded()
+        #expect(presenter.controller.problem == nil)
+        presenter.controller.toggleRunning()
+        presenter.run(seconds: 150)
+        #expect(presenter.offset > 0)
+    }
+
+    @Test func aRunningTalkContinuesWithoutAMissingRow() throws {
+        let presenter = Presenter()
+        presenter.controller.toggleRunning()
+        presenter.run(seconds: 5 * 60)
+        presenter.missingLines = [5 * 13]
+        presenter.textView.frame.size.width = 500
+        presenter.textView.layoutIfNeeded()
+        #expect(presenter.controller.problem == nil)
+        presenter.run(seconds: 2 * 60)
+        let top = try presenter.top(ofLine: 6 * 13) - presenter.offset
+        #expect(top > 0 && top < 450)
+    }
+
+    /// Without any row there is nothing to show, but the talk is not lost.
+    @Test func aTalkContinuesAfterAFailedLayout() throws {
+        let presenter = Presenter()
+        presenter.controller.toggleRunning()
+        presenter.run(seconds: 5 * 60)
+        presenter.missingLines = Set(Note.mixedRows.lines.indices)
+        presenter.textView.frame.size = CGSize(width: 700, height: 330)
+        presenter.textView.layoutIfNeeded()
+        presenter.run(seconds: 1)
+        #expect(presenter.controller.problem != nil)
+        presenter.missingLines = []
+        presenter.textView.frame.size = CGSize(width: 390, height: 600)
+        presenter.textView.layoutIfNeeded()
+        #expect(presenter.controller.problem == nil)
+        #expect(presenter.controller.shiftDisplay == .hidden)
+        presenter.run(seconds: 2 * 60 - 1)
+        #expect(presenter.controller.shiftDisplay == .hidden)
+        let top = try presenter.top(ofLine: 6 * 13) - presenter.offset
+        #expect(top > 0 && top < 450)
+    }
+
     /// The display link stops in the background, but the talk goes on.
     @Test func afterABreakInTheBackgroundOneStepCatchesUp() throws {
         let presenter = Presenter()
@@ -142,12 +223,23 @@ private final class Presenter {
     let controller: PresenterController
     let textView = PresenterTextView(usingTextLayoutManager: true)
     private let window: UIWindow
-    private let clock = Clock()
+    private let state = State()
 
-    private final class Clock { var time: TimeInterval = 0 }
+    @MainActor
+    private final class State {
+        var time: TimeInterval = 0
+        var missingLines: Set<Int> = []
+    }
 
-    init(note: Note = .mixedRows) {
-        controller = PresenterController(note: note) { [clock] in clock.time }
+    init(note: Note = .mixedRows, missingLines: Set<Int> = []) {
+        state.missingLines = missingLines
+        controller = PresenterController(
+            note: note, now: { [state] in state.time },
+            measure: { [state] textView, lineStarts in
+                guard var result = LineGeometry.measure(textView, lineStarts: lineStarts) else { return nil }
+                result.layout = RowLayout(rows: result.layout.rows.filter { !state.missingLines.contains($0.lineIndex) })
+                return result
+            })
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first!
         window = UIWindow(windowScene: scene)
         window.rootViewController = UIViewController()
@@ -160,8 +252,14 @@ private final class Presenter {
     }
 
     var time: TimeInterval {
-        get { clock.time }
-        set { clock.time = newValue }
+        get { state.time }
+        set { state.time = newValue }
+    }
+
+    /// Lines for which the next layout reports no row.
+    var missingLines: Set<Int> {
+        get { state.missingLines }
+        set { state.missingLines = newValue }
     }
 
     var offset: CGFloat { textView.contentOffset.y }

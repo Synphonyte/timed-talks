@@ -28,6 +28,7 @@ final class NoteEditorModel {
         conflicts = TimestampConflicts(store.note(id: noteID)?.lines.map(\.timestamp) ?? [])
     }
 
+    var note: Note? { store.note(id: noteID) }
     var text: String { store.note(id: noteID)?.markdown ?? "" }
     var lines: [NoteLine] { store.note(id: noteID)?.lines ?? [] }
 

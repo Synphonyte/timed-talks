@@ -57,13 +57,14 @@ struct NoteEditorScreen: View {
     }
 
     private func startPresenting(_ present: (Note) -> Void) {
-        coordinator.endEditing()
-        guard let note = store.note(id: noteID) else { return }
-        if model.conflicts.isEmpty {
+        switch coordinator.checkForPresenting() {
+        case .ready(let note):
             present(note)
-        } else {
-            conflictCount = model.conflicts.reasons.count
+        case .conflicts(let count):
+            conflictCount = count
             isShowingConflicts = true
+        case nil:
+            break
         }
     }
 

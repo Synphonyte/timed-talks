@@ -18,12 +18,16 @@ struct PresenterScreen: View {
         VStack(spacing: 0) {
             topBar
             Divider()
-            if let problem = controller.problem {
-                ContentUnavailableView(problem, systemImage: "exclamationmark.triangle")
-                    .frame(maxHeight: .infinity)
-            } else {
-                PresenterText(controller: controller)
-            }
+            // The text stays in place behind a problem, since its next layout may solve it.
+            PresenterText(controller: controller)
+                .opacity(controller.problem == nil ? 1 : 0)
+                .allowsHitTesting(controller.problem == nil)
+                .accessibilityHidden(controller.problem != nil)
+                .overlay {
+                    if let problem = controller.problem {
+                        ContentUnavailableView(problem, systemImage: "exclamationmark.triangle")
+                    }
+                }
         }
         .background(Color(uiColor: .systemBackground))
         .onChange(of: textSize, initial: true) { controller.setTextSize(textSize) }

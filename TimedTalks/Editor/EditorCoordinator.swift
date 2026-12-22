@@ -207,11 +207,20 @@ final class EditorCoordinator: NSObject {
 
     // MARK: - Presenting
 
-    /// Completes what is still being composed, so that the note has the final text.
-    func endEditing() {
-        guard let textView, textView.isComposing else { return }
-        textView.unmarkText()
-        finishEdit()
+    enum PresentationCheck: Equatable {
+        case ready(Note)
+        /// The number of timestamps that have to be corrected first.
+        case conflicts(Int)
+    }
+
+    /// Completes what is still being composed and checks whether the note can be presented.
+    func checkForPresenting() -> PresentationCheck? {
+        if let textView, textView.isComposing {
+            textView.unmarkText()
+            finishEdit()
+        }
+        guard let note = model.note else { return nil }
+        return model.conflicts.isEmpty ? .ready(note) : .conflicts(model.conflicts.reasons.count)
     }
 
     /// Moves the caret to the first line whose timestamp is wrong.

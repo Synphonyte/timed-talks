@@ -26,7 +26,7 @@ struct MarkdownLineTests {
     @Test(arguments: [
         ("text", .text), ("", .text), ("# One", .heading(1)), ("###### Six", .heading(6)), ("#", .heading(1)),
         ("####### Seven", .text), ("#hashtag", .text), ("> quote", .quote), (">quote", .quote), ("> # Title", .heading(1)),
-        ("---", .rule), ("* * *", .rule), ("__", .text), ("--", .text), ("- - -x", .text), ("- [ ] task", .text),
+        ("---", .rule), ("* * *", .rule), ("> ---", .rule), ("__", .text), ("--", .text), ("- - -x", .text), ("- [ ] task", .text),
         ("```", .codeFence), ("```swift", .codeFence), ("~~~ a`b", .codeFence), ("```a`b", .text), ("``", .text),
         ("    ```", .text),
     ] as [(String, MarkdownLine.Block)])

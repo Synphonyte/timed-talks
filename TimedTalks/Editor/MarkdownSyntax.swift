@@ -123,7 +123,7 @@ private struct LineParser {
             textStart = start
             if isRule(from: start) {
                 add(.marker, to: start..<characters.count)
-                return (block == .quote ? .quote : .rule, .none)
+                return (.rule, .none)
             }
             if let end = quoteMarker(at: start) {
                 block = .quote

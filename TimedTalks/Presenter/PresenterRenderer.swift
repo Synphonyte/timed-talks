@@ -31,6 +31,12 @@ struct PresenterRenderer {
             paragraph.addAttribute(
                 .paragraphStyle, value: paragraphStyle(of: markdown, source: Array(line.text.utf16)),
                 range: NSRange(location: 0, length: paragraph.length))
+            // Also for headings and list items in a quote.
+            if markdown.prefixes.contains(.quote) {
+                paragraph.addAttribute(
+                    .foregroundColor, value: PlatformColor.mutedText,
+                    range: NSRange(location: 0, length: paragraph.length))
+            }
             result.append(paragraph)
         }
         return result
@@ -104,8 +110,7 @@ extension MarkdownStyler {
         MarkdownStyler { block, inline in
             [
                 .font: font(block, inline, size: size),
-                .foregroundColor: block == .quote || inline.contains(.marker)
-                    ? PlatformColor.mutedText : PlatformColor.mainText,
+                .foregroundColor: inline.contains(.marker) ? PlatformColor.mutedText : PlatformColor.mainText,
                 .strikethroughStyle: inline.contains(.strikethrough) ? NSUnderlineStyle.single.rawValue : 0,
             ]
         }
