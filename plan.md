@@ -37,6 +37,7 @@ rich-text formatting toolbar, Markdown file export/import, Recently Deleted, wat
 | Persistence | SwiftData with iCloud sync (private CloudKit database), behind a `NotesRepository` protocol; one record per note, its lines stored as one encoded value | SwiftData brings sync without a custom sync engine. Keeping the lines together avoids half-synced notes and line-order problems. The protocol keeps the editor and tests independent of SwiftData. |
 | Presenter scrolling | The text stands still and moves in steps: when the estimated current row reaches the lower third, it is scrolled to the upper third in 0.8 s | Text in constant slow motion is hard to read. |
 | Presenter mechanics | Reuse the same text view read-only; a `CADisplayLink` drives `contentOffset` during a step | Exact row offsets after laying out the whole note, full control over a step (it can be interrupted at any moment), and easy detection of manual scrolling versus programmatic scrolling. |
+| Current row marker | None | Decided by the user: the estimated current row is not marked on the screen. |
 | Current row estimate | Linear interpolation between timestamped lines | The estimate is never shown directly, so a smooth curve would add complexity without a visible benefit. Linear is simple, never runs backwards, and every position belongs to exactly one time. |
 | Manual scroll in presenter | Rebase the schedule by shifting the session's timestamps in memory by as much as the text was moved | The place the user leaves becomes "now", and the gaps to upcoming timestamps are preserved. Small scrolls have small effects. The note itself is never modified. |
 
@@ -628,12 +629,10 @@ Manual QA checklist (iPhone, iPad and Mac):
 
 ## Open questions
 
-1. **Marking the current row:** the position on the screen no longer shows whether the speaker is on
-   time. Default shows no marker. A subtle marker at the estimated current row would show it.
-2. **Unfocused timestamps:** default shows chips on all timestamped lines (dimmed). Should they only
+1. **Unfocused timestamps:** default shows chips on all timestamped lines (dimmed). Should they only
    appear for the focused line as literally specified? Easy to flip in `GutterView` filtering.
-3. **Text after the last timestamp:** default holds at the last timestamped line, so longer text
+2. **Text after the last timestamp:** default holds at the last timestamped line, so longer text
    below it needs manual scrolling. Hint in the editor to add a timestamp near the end instead?
-4. **Markdown rendering:** line-based subset renderer without dependencies (default) vs adding
+3. **Markdown rendering:** line-based subset renderer without dependencies (default) vs adding
    `swift-markdown` for full CommonMark in presenter mode.
-5. **Delete UX:** confirmation dialog immediately (default) vs a Recently Deleted folder later.
+4. **Delete UX:** confirmation dialog immediately (default) vs a Recently Deleted folder later.
