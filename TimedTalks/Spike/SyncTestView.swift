@@ -12,6 +12,8 @@ struct SyncTestView: View {
     @State private var repository: SwiftDataNotesRepository?
     @State private var isRunning = false
     @State private var log: [String] = []
+    /// Whether SwiftData posts these is not documented, but the sync status of M5 depends on it.
+    @State private var eventCount = 0
 
     var body: some View {
         NavigationStack {
@@ -25,6 +27,9 @@ struct SyncTestView: View {
                 } footer: {
                     Text("Start stops the app if the iCloud capability has not been added in Xcode. "
                         + "Your own notes are not touched.")
+                }
+                Section {
+                    LabeledContent("Sync notifications received", value: "\(eventCount)")
                 }
                 Section("Log, latest first") {
                     ForEach(Array(log.enumerated().reversed()), id: \.offset) { Text($0.element).font(.callout) }
@@ -80,9 +85,11 @@ struct SyncTestView: View {
 
     private func showEvent(_ notification: Notification) {
         let key = NSPersistentCloudKitContainer.eventNotificationUserInfoKey
-        guard let event = notification.userInfo?[key] as? NSPersistentCloudKitContainer.Event,
-              event.endDate != nil
+        guard let event = notification.userInfo?[key] as? NSPersistentCloudKitContainer.Event
         else { return }
+        eventCount += 1
+        // Posted when an event begins and again when it ends.
+        guard event.endDate != nil else { return }
         let name = switch event.type {
         case .setup: "Setup"
         case .import: "Import"
