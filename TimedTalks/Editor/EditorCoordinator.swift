@@ -205,6 +205,25 @@ final class EditorCoordinator: NSObject {
             change.before == nil ? "Add Timestamp" : change.after == nil ? "Remove Timestamp" : "Change Timestamp")
     }
 
+    // MARK: - Presenting
+
+    /// Completes what is still being composed, so that the note has the final text.
+    func endEditing() {
+        guard let textView, textView.isComposing else { return }
+        textView.unmarkText()
+        finishEdit()
+    }
+
+    /// Moves the caret to the first line whose timestamp is wrong.
+    func showFirstConflict() {
+        guard let textView, let line = model.conflicts.reasons.keys.min() else { return }
+        let end = currentLineStarts(in: textView)[line] + model.lines[line].text.utf16.count
+        textView.focus()
+        textView.selection = NSRange(location: end, length: 0)
+        textView.scrollRangeToVisible(textView.selection)
+        updateGutter()
+    }
+
     // MARK: - After an edit
 
     /// Does what cannot be done while the text storage is changing, still in the same event.

@@ -63,6 +63,16 @@ struct MarkdownLineTests {
         #expect(styles(text) == expected)
     }
 
+    @Test(arguments: [
+        ("text", [], 0), ("  text", [], 2), ("## Title", [], 3), ("#", [], 1), ("- one", [.bullet], 2),
+        ("* *one*", [.bullet], 2), ("12. one", [.number(0..<3)], 4), ("  3) one", [.number(2..<4)], 5),
+        ("> - # a", [.quote, .bullet], 6), (">> a", [.quote, .quote], 3), ("**a**", [], 0), ("\\- a", [], 0),
+    ] as [(String, [MarkdownLine.Prefix], Int)])
+    func prefixes(text: String, prefixes: [MarkdownLine.Prefix], textStart: Int) {
+        #expect(MarkdownLine(text).prefixes == prefixes)
+        #expect(MarkdownLine(text).textStart == textStart)
+    }
+
     @Test func codeBlocksEndWithTheirOwnFence() {
         var fence = OpenFence.none
         let blocks = ["````", "```", "~~~~", "# a *b*", "`````  ", "text"].map { text in

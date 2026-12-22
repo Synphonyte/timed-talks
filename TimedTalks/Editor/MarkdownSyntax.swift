@@ -25,6 +25,14 @@ struct MarkdownLine: Equatable, Sendable {
         static let marker = InlineStyle(rawValue: 16)
     }
 
+    /// What a line begins with, apart from the marker of a heading.
+    enum Prefix: Equatable, Sendable {
+        case quote
+        case bullet
+        /// The number of a list item with its punctuation, in UTF-16 offsets in the line.
+        case number(Range<Int>)
+    }
+
     struct Run: Equatable, Sendable {
         /// UTF-16 offsets in the line.
         var range: Range<Int>
@@ -36,6 +44,11 @@ struct MarkdownLine: Equatable, Sendable {
     var runs: [Run]
     /// The code block that is open after this line.
     var openFence: OpenFence
+    /// From the outside in.
+    var prefixes: [Prefix]
+    /// Where the text begins, behind all markers and spaces at the start of the line. Code is kept
+    /// as it is, so there this is 0.
+    var textStart: Int
 }
 
 /// The code block a line is in, if any. A block is only closed by the characters that opened it.
@@ -53,6 +66,8 @@ extension MarkdownLine {
         var parser = LineParser(characters: Array(text.utf16))
         (block, openFence) = parser.parse(in: fence)
         runs = parser.runs
+        prefixes = parser.prefixes
+        textStart = parser.textStart
     }
 }
 
@@ -61,6 +76,8 @@ private struct LineParser {
 
     let characters: [UInt16]
     var styles: [Style]
+    private(set) var prefixes: [MarkdownLine.Prefix] = []
+    private(set) var textStart = 0
 
     init(characters: [UInt16]) {
         self.characters = characters
@@ -103,19 +120,23 @@ private struct LineParser {
         var position = 0
         while true {
             let start = skipSpaces(from: position)
+            textStart = start
             if isRule(from: start) {
                 add(.marker, to: start..<characters.count)
                 return (block == .quote ? .quote : .rule, .none)
             }
             if let end = quoteMarker(at: start) {
                 block = .quote
+                prefixes.append(.quote)
                 add(.marker, to: start..<end)
                 position = end
             } else if let end = listMarker(at: start) {
+                prefixes.append(characters[start].isDigit ? .number(start..<end) : .bullet)
                 add(.marker, to: start..<end)
                 position = end
             } else if let level = headingLevel(at: start) {
                 add(.marker, to: start..<(start + level))
+                textStart = skipSpaces(from: start + level)
                 parseInline(from: start + level)
                 return (.heading(level), .none)
             } else {

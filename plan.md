@@ -35,8 +35,8 @@ rich-text formatting toolbar, Markdown file export/import, Recently Deleted, wat
 | Timestamp unit | Whole minutes only, stored as `Int`; every number the user types means minutes | Keeps entry simple and unambiguous. No decimals and no `mm:ss`. |
 | Line identity | Every line has a stable `UUID` and its text and timestamp live in the note model; the text view's string mirrors the model | Timestamps must stay attached to a line while other lines are inserted, split, joined, or deleted. Stable IDs make that precise. |
 | Persistence | SwiftData with iCloud sync (private CloudKit database), behind a `NotesRepository` protocol; one record per note, its lines stored as one encoded value | SwiftData brings sync without a custom sync engine. Keeping the lines together avoids half-synced notes and line-order problems. The protocol keeps the editor and tests independent of SwiftData. |
-| Presenter scrolling | The text stands still and moves in steps: when the estimated current row reaches the lower third, it is scrolled to the upper third in 0.8 s | Text in constant slow motion is hard to read. |
-| Presenter mechanics | Reuse the same text view read-only; a `CADisplayLink` drives `contentOffset` during a step | Exact row offsets after laying out the whole note, full control over a step (it can be interrupted at any moment), and easy detection of manual scrolling versus programmatic scrolling. |
+| Presenter scrolling | The text stands still and moves in steps: when the estimated current row reaches the lower third, it is scrolled to the upper third in 1.2 s | Text in constant slow motion is hard to read. |
+| Presenter mechanics | A read-only text view of the same kind, without the gutter and focus handling of the editor; a `CADisplayLink` drives `contentOffset` during a step | Exact row offsets after laying out the whole note, full control over a step (it can be interrupted at any moment), and easy detection of manual scrolling versus programmatic scrolling. |
 | Current row marker | None | Decided by the user: the estimated current row is not marked on the screen. |
 | Current row estimate | Linear interpolation between timestamped lines | The estimate is never shown directly, so a smooth curve would add complexity without a visible benefit. Linear is simple, never runs backwards, and every position belongs to exactly one time (one exception: a wait on the first row, see Schedule math). |
 | Manual scroll in presenter | Rebase the schedule by shifting the session's timestamps in memory by as much as the text was moved | The place the user leaves becomes "now", and the gaps to upcoming timestamps are preserved. Small scrolls have small effects. The note itself is never modified. |
@@ -178,22 +178,27 @@ TimedTalks/
     TextEdit.swift                pure description of one edit, line break normalisation
     LineIdentityReconciler.swift  pure text-change -> line ID/timestamp remapping
     EditorCoordinator.swift       shared: edits to model, caret line, geometry reporting
-    MarkdownTextView+iOS.swift    UITextView wrapper and delegate (editing and presenting)
+    MarkdownTextView+iOS.swift    UITextView wrapper and delegate (editing)
     MarkdownTextView+macOS.swift  NSTextView in NSScrollView, wrapper and delegate (editing)
-    LineGeometry.swift            line ranges <-> content-space rects, focused line, visual rows
+    LineGeometry.swift            reads the positions of the visual rows from TextKit
+    RowLayout.swift               pure: visual rows of a text, search, conversion between layouts
     GutterItem.swift              pure: which lines have a gutter item, and how much space it gets
     GutterView.swift              SwiftUI chips and add button, hosted inside the scrolling content
     TimestampDraft.swift          pure: what is typed in the popover, steps, messages
     TimestampPopover.swift        add/edit/remove minutes
-    MarkdownSyntax.swift          pure parser: block, inline styles and code fence of one line
-    MarkdownStyler.swift          line-based Markdown styling for editor and presenter
-    EditorStyle.swift             fonts and colours of the editor
+    MarkdownSyntax.swift          pure parser: block, inline styles, prefixes and code fence of one line
+    MarkdownStyler.swift          line-based Markdown styling
+    EditorStyle.swift             fonts (also used by the presenter) and colours
   Presenter/                      screen and controller inside #if os(iOS)
     PresenterScreen.swift         full-screen view + top bar (elapsed time, shift, Start/Pause, text size, Done)
-    PresenterController.swift     clock, display link, scroll delegation, lifecycle
+    PresenterController.swift     connects text view, clock, session and stepper; manual scrolling
+    PresenterTextView.swift       read-only UITextView that tells when its size changes
+    PresenterRenderer.swift       Markdown source -> text without markers, one paragraph per line
+    TalkClock.swift               pure: elapsed time without pauses
+    DisplayLink.swift             calls back once per frame
     PresentationTimeline.swift    pure schedule math (anchors, current position, inversion, rebase)
     ScrollStepper.swift           pure step logic (reading zone, when to step, target, easing)
-    PresenterSession.swift        snapshot of note + in-memory shifted timestamps
+    PresenterSession.swift        schedule of one talk: in-memory shift, shift shown in the top bar
 TimedTalksTests/
   EditorTextViewTests.swift
   GutterItemTests.swift
@@ -204,16 +209,18 @@ TimedTalksTests/
   NotesStoreTests.swift
   NoteTests.swift
   PresentationTimelineTests.swift
+  PresenterControllerTests.swift
+  PresenterRendererTests.swift
   PresenterSessionTests.swift
+  RowLayoutTests.swift
   ScrollStepperTests.swift
+  TalkClockTests.swift
   TalkTimestampTests.swift
   TimestampConflictsTests.swift
   TimestampDraftTests.swift
 ```
 
-M0 also added files that are not listed above. `Spike/`, `PositionCheck.swift` and its tests are thrown
-away; `PresenterTextView.swift` is merged into `MarkdownTextView+iOS.swift` in M4. `RowLayout.swift`,
-`TalkClock.swift` (both with tests) and `DisplayLink.swift` stay as parts of the presenter.
+`Spike/` holds only the iCloud sync test and its menu, which are removed in M5.
 
 State flow: `NotesStore` owns the loaded notes and is the source of truth. `NoteEditorModel` edits
 the selected note in the store in memory on every change; saves are debounced (~0.4 s) and flushed on
@@ -328,7 +335,7 @@ rules below apply to both platforms; `UITextView` names stand for their `NSTextV
   wrong fragment positions were [reported](https://developer.apple.com/forums/thread/756317) there.
 - Nothing may access the text view's `layoutManager` property, because that silently switches the
   view to TextKit 1.
-- All position queries go through `LineGeometry`. If M0 shows that positions are not exact, the
+- All position queries go through `LineGeometry`. If positions turn out not to be exact, the
   presenter's text view is created with `usingTextLayoutManager: false` (TextKit 1) and only
   `LineGeometry` gets a second implementation; the editor stays on TextKit 2.
 
@@ -390,8 +397,10 @@ rules below apply to both platforms; `UITextView` names stand for their `NSTextV
 
 ### Presenter mode (iPhone and iPad)
 
-Entered from a Present button in the editor toolbar. Full-screen view with a slim top bar (elapsed
-time `mm:ss`, schedule shift, Start/Pause, text size, Done) and the note rendered read-only in the shared text view;
+Entered from a Present button in the editor toolbar (disabled for a blank note). It is presented by
+`RootView`, so that a talk continues if the editor goes away, for example when the window changes its
+size. Full-screen view with a slim top bar (elapsed
+time `mm:ss`, schedule shift, Start/Pause, text size, Done) and the note rendered read-only;
 no gutter, no keyboard, no editing. Entering takes a snapshot: original line timestamps plus a
 session copy that presenter mode may adjust.
 
@@ -444,9 +453,12 @@ shift $\delta$ next to the elapsed time. Nothing is marked in the text.
   fonts, inline code and fenced blocks monospaced, list and quote markers styled/indented. Markup
   characters are hidden, but the line count stays 1:1 with the source lines so line indices, geometry
   and timestamps map directly.
+- List items hang: wrapped rows align with the text behind the bullet or number. Nested items and
+  quotes are indented, quotes are also in the secondary colour. A code fence becomes a blank row and a
+  rule a short dash line. The indentation is limited, so that large text still fits on an iPhone.
 - Supported subset (line renderer): ATX headings, emphasis/strong/strikethrough, inline code, fenced
   code blocks, unordered/ordered list items, block quotes, thematic breaks. Full CommonMark is not a
-  goal; switching to `swift-markdown` later only touches `MarkdownStyler`.
+  goal; switching to `swift-markdown` later only touches `PresenterRenderer`.
 
 #### Schedule math (`PresentationTimeline`, pure and unit-tested)
 
@@ -484,12 +496,12 @@ without the empty space added below it.
   $\operatorname{clamp}(y - \tfrac{H}{3},\; 0,\; M)$ with $M = \max(0, C - \tfrac{H}{3})$. For this,
   empty space of $\tfrac{2}{3}H$ is added below the text, so that even the last row can reach the
   upper third.
-- A step takes 0.8 s with ease-in-out, in real time and independent of the schedule. The duration is
-  one constant, to be tuned in M0.
+- A step takes 1.2 s (decided by the user) with ease-in-out, in real time and independent of the
+  schedule. The duration is one constant.
 - No step starts while another one is moving. Afterwards the rule is simply checked again. The target
   is always taken from the row that is current at that moment, so even very dense text cannot fall
   behind.
-- After a manual scroll no step starts for a grace period of 2 s (a constant, to be tuned in M0).
+- After a manual scroll no step starts for a grace period of 2 s (a constant).
   Otherwise the text could jump away at once, for example when the user grabs it during a step and
   the current row is still past the mark on release.
 - The start position is set instantly when the presenter opens, before Start is tapped. The text is
@@ -708,8 +720,10 @@ Automated (`TimedTalksTests`, Swift Testing; run via `xcodebuild test -scheme Ti
 
 - `TalkTimestampTests`: formatting, whole-number parsing, validation, comparison, encoding as an
   integer.
-- `LineGeometryTests`: a real text view with wrapped lines and mixed fonts reports correct row
-  positions, also far below the visible area.
+- `LineGeometryTests` (iOS): a real text view with a long note of wrapped lines and mixed fonts.
+  Scrolling through it shows every row within 1 pt of where it was measured up front, and the content
+  height does not change, for iPhone portrait and landscape and iPad widths and several text sizes.
+  This replaces the position check of M0.
 - `LineIdentityReconcilerTests`: typing, split, Return at line start, join, multi-line
   replace/paste/delete, cut and paste, undo restore, pasted text with `\r\n`, U+2028 and U+2029.
 - `NotesStoreTests`: create/delete/order, debounce and flush, ordered writes, delete with a pending
@@ -717,12 +731,17 @@ Automated (`TimedTalksTests`, Swift Testing; run via `xcodebuild test -scheme Ti
   own saves are not reported as external changes, a blank note is not saved. The cases with
   external changes and remote deletes are added in M5 together with that behaviour; until then
   `NotesRepositoryTests` covers which changes the repository reports.
+- `PresenterRendererTests`: markers are hidden, code is kept, every source line stays one paragraph,
+  fonts and indentation.
+- `PresenterControllerTests` (iOS): a real text view with a clock and frames controlled by the test:
+  stands still and steps in 1.2 s, pause, manual scroll and the shift shown, rotation and text size,
+  return from the background, no scroll to top.
 - `EditorTextViewTests`: a real text view in a window on iOS and macOS uses TextKit 2, and edits, other
   line breaks, undo and redo reach the note with the right timestamps; timestamps are
-  undone in order with the text; only the focused line offers the add button; a new note gets the focus; on
+  undone in order with the text; only the focused line offers the add button; the first conflict is shown; a new note gets the focus; on
   iOS the caret stays visible when the view gets smaller; on the Mac the text fills the scroll view.
 - `MarkdownStylerTests`: editor styling keeps source characters, code fence changes restyle following
-  lines; presenter rendering hides markers, keeps line count, styles blocks.
+  lines; prefixes and the start of the text of a line.
 - `TimestampDraftTests`: digits only, steps from an empty field, limits, messages.
 - `GutterItemTests`: which lines have an item, position at the first row, no overlap, labels.
 - `TimestampConflictsTests`: single typo too low or too high, duplicate, equally large sets

@@ -139,4 +139,56 @@ struct PresenterSessionTests {
         try session.relayout(.lines(40, rowHeight: 40))
         #expect(session.position(at: 180) == 1640)
     }
+
+    // MARK: - Shift in the top bar
+
+    @Test(arguments: [
+        (0, .hidden), (29, .hidden), (30, .minutes(1)), (89, .minutes(1)), (90, .minutes(2)), (600, .minutes(10)),
+    ] as [(TimeInterval, ShiftDisplay)])
+    func holdingTheTextShowsLaterTimes(seconds: TimeInterval, expected: ShiftDisplay) throws {
+        var session = try session()
+        session.beginInteraction(at: 60)
+        #expect(session.shiftDisplay == .hidden)
+        session.endInteraction(at: 60 + seconds)
+        #expect(session.shiftDisplay == expected)
+    }
+
+    @Test func scrollingAheadShowsEarlierTimes() throws {
+        var session = try session()
+        session.beginInteraction(at: 90)
+        session.scroll(by: 210)
+        // Only at the end, not while the text is moving.
+        #expect(session.shiftDisplay == .hidden)
+        session.endInteraction(at: 90)
+        #expect(session.shiftDisplay == .minutes(-2))
+        scroll(&session, by: -210, at: 90)
+        #expect(session.shiftDisplay == .hidden)
+        scroll(&session, by: 49, at: 90)
+        #expect(session.shiftDisplay == .hidden)
+    }
+
+    @Test func outsideOfTheTimestampsThereIsNoShift() throws {
+        var session = try session()
+        scroll(&session, by: 1000, at: 60)
+        #expect(session.shiftDisplay == .outside)
+        scroll(&session, by: -1000, at: 180)
+        #expect(session.shiftDisplay == .minutes(2))
+    }
+
+    @Test func withoutTimestampsNothingIsShown() throws {
+        var session = try session([:])
+        scroll(&session, by: 200, at: 100)
+        #expect(!session.isActive)
+        #expect(session.shiftDisplay == .hidden)
+    }
+
+    @Test func theShiftIsDescribed() {
+        #expect(ShiftDisplay.hidden.label == nil)
+        #expect(ShiftDisplay.minutes(2).label == "+2 min")
+        #expect(ShiftDisplay.minutes(-1).label == "−1 min")
+        #expect(ShiftDisplay.outside.label == "–")
+        #expect(ShiftDisplay.minutes(2).accessibilityLabel == "2 minutes later than planned")
+        #expect(ShiftDisplay.minutes(-1).accessibilityLabel == "1 minute earlier than planned")
+        #expect(ShiftDisplay.outside.accessibilityLabel == "Outside the schedule")
+    }
 }

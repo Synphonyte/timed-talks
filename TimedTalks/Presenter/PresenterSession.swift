@@ -38,6 +38,15 @@ struct PresenterSession: Equatable, Sendable {
         layout.row(closestTo: position(at: elapsed))
     }
 
+    /// What the top bar shows about the schedule. It only changes when an interaction ends.
+    var shiftDisplay: ShiftDisplay {
+        guard minutes.contains(where: { $0 != nil }) else { return .hidden }
+        guard isActive else { return .outside }
+        // Halves are rounded away from zero.
+        let shift = Int((timeShift / 60).rounded())
+        return shift == 0 ? .hidden : .minutes(shift)
+    }
+
     // MARK: Manual scrolling
 
     mutating func beginInteraction(at elapsed: TimeInterval) {
@@ -83,5 +92,32 @@ struct PresenterSession: Equatable, Sendable {
         virtualPlace = place
         virtualPosition = place.position(in: newLayout)
         layout = newLayout
+    }
+}
+
+/// By how much the talk differs from the timestamps in the note.
+enum ShiftDisplay: Equatable, Sendable {
+    /// On time, or nothing is scheduled.
+    case hidden
+    /// Positive if everything happens later than planned. Never 0.
+    case minutes(Int)
+    /// The text was scrolled to where no time belongs to it.
+    case outside
+
+    var label: String? {
+        switch self {
+        case .hidden: nil
+        case .minutes(let minutes): "\(minutes > 0 ? "+" : "−")\(minutes.magnitude) min"
+        case .outside: "–"
+        }
+    }
+
+    var accessibilityLabel: String {
+        switch self {
+        case .hidden: ""
+        case .minutes(let minutes):
+            "\(TalkTimestamp(minutes: abs(minutes)).spokenLabel) \(minutes > 0 ? "later" : "earlier") than planned"
+        case .outside: "Outside the schedule"
+        }
     }
 }

@@ -1,9 +1,9 @@
 import Foundation
 
-/// The values that are tuned on real devices in M0.
+/// How the text moves on.
 struct ScrollStepperConfiguration: Equatable, Sendable {
     /// Seconds a step takes.
-    var stepDuration: TimeInterval = 0.8
+    var stepDuration: TimeInterval = 1.2
     /// Seconds after a manual scroll in which no step starts.
     var gracePeriod: TimeInterval = 2
     /// Where a step puts the current row, as a fraction of the viewport height from the top.

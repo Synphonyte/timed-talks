@@ -237,6 +237,26 @@ struct EditorTextViewTests {
         #expect(editor.note.lines.map(\.timestamp?.minutes) == [1, 5])
     }
 
+    /// The "Show" button of the alert that refuses to present.
+    @Test func theFirstConflictIsShown() async throws {
+        let editor = await makeEditor()
+        editor.replace(17..<17, with: String(repeating: "\nline", count: 100))
+        editor.setTimestamps([60: 9, 70: 3, 80: 4])
+        #expect(editor.model.conflicts.reasons.keys.sorted() == [70, 80])
+        editor.scroll(to: 0)
+        editor.layOut()
+        editor.coordinator.showFirstConflict()
+        editor.layOut()
+        // UIKit scrolls there with an animation.
+        for _ in 0..<100 where !editor.coordinator.visibleRows.rows.contains(where: { $0.lineIndex == 70 }) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(editor.isFocused)
+        #expect(editor.textView.selection == NSRange(location: 17 + 68 * 5, length: 0))
+        #expect(editor.coordinator.gutterItems.first(where: \.isFocused)?.lineIndex == 70)
+        #expect(editor.coordinator.visibleRows.rows.contains { $0.lineIndex == 70 })
+    }
+
     /// Text edits and timestamps mixed, each in an event of its own as when the user does it.
     @Test func timestampsAreUndoneInOrderWithTheText() async throws {
         let editor = await makeEditor()

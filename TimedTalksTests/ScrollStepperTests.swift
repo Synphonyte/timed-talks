@@ -24,20 +24,20 @@ struct ScrollStepperTests {
     @Test func easesToTheUpperMarkAndEnds() throws {
         var stepper = ScrollStepper()
         _ = next(&stepper, at: 10, center: 210)
-        let quarter = try #require(next(&stepper, at: 10.2, center: 210))
-        let half = try #require(next(&stepper, at: 10.4, center: 210))
+        let quarter = try #require(next(&stepper, at: 10.3, center: 210))
+        let half = try #require(next(&stepper, at: 10.6, center: 210))
         #expect(quarter > 0 && quarter < 27.5)
         #expect(abs(half - 55) < 1e-6)
-        #expect(next(&stepper, at: 10.9, center: 210) == 110)
+        #expect(next(&stepper, at: 11.3, center: 210) == 110)
         #expect(stepper.step == nil)
-        #expect(next(&stepper, at: 11, offset: 110, center: 210) == nil)
+        #expect(next(&stepper, at: 11.4, offset: 110, center: 210) == nil)
     }
 
     @Test func aMovingStepIsFinishedWhilePausedAndKeepsItsTarget() {
         var stepper = ScrollStepper()
         #expect(next(&stepper, at: 0, center: 210, canStart: false) == nil)
         _ = next(&stepper, at: 0, center: 210)
-        #expect(next(&stepper, at: 0.9, center: 500, canStart: false) == 110)
+        #expect(next(&stepper, at: 1.3, center: 500, canStart: false) == 110)
     }
 
     @Test func theLastRowReachesTheUpperMark() {
@@ -66,10 +66,10 @@ struct ScrollStepperTests {
     @Test func denseTextNeverFallsBehind() {
         var stepper = ScrollStepper()
         var offset: CGFloat = 0, steps = 0
-        // 198 pt per second: more than half a screen per step.
-        for frame in 0...1500 {
+        // 100 pt per second, which is far more than anyone can say.
+        for frame in 0...2500 {
             let time = Double(frame) / 120
-            let center = min(1990, 10 + CGFloat(time) * 198)
+            let center = min(1990, 10 + CGFloat(time) * 100)
             let wasMoving = stepper.step != nil
             if let new = next(&stepper, at: time, offset: offset, center: center) {
                 #expect(new >= offset)

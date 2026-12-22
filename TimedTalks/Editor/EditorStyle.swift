@@ -27,7 +27,7 @@ extension MarkdownStyler {
         inline.contains(.marker) || block == .quote || block == .rule || block == .codeFence
     }
 
-    private static func font(
+    static func font(
         _ block: MarkdownLine.Block, _ inline: MarkdownLine.InlineStyle, size: CGFloat
     ) -> PlatformFont {
         var size = size
@@ -58,7 +58,7 @@ private extension PlatformFont {
     }
 }
 
-private extension PlatformColor {
+extension PlatformColor {
     #if os(macOS)
     static var mainText: NSColor { .labelColor }
     static var mutedText: NSColor { .secondaryLabelColor }
