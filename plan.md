@@ -117,8 +117,11 @@ final class NoteRecord {
   with sync turned off (`cloudKitDatabase: .none`).
 - External changes are noticed with SwiftData's `HistoryObserver`. The repository's context sets a
   transaction author, and transactions with that author are the app's own saves and are skipped.
-  For every other transaction only the notes it names are reloaded and passed on. The exact
-  signature of `HistoryObserver` is checked against the SDK in M1.
+  For every other transaction only the notes it names are reloaded and passed on.
+  `HistoryObserver` can only select authors, not exclude them, and it only counts events
+  (`eventCounter`, which also rises for the app's own saves and for the sync's bookkeeping). So each
+  event is only a prompt to read the history after the last known token. `NoteRecord.id` is
+  preserved on deletion, because the history otherwise does not say which note was deleted.
 - A new blank note exists only in memory. It is saved with its first text or timestamp, so an empty
   note never shows up on other devices and disappears again.
 - `NotesStore` issues writes strictly in order, so an older version never overwrites a newer one.
@@ -147,14 +150,17 @@ Sync behaviour:
 TimedTalks/
   App/
     TimedTalksApp.swift
+    AppLifecycle.swift            saves before the app is suspended (iOS) or quits (Mac)
     AppCommands.swift             menu commands and keyboard shortcuts
     RootView.swift                NavigationSplitView (iPhone: stack, iPad/Mac: sidebar + detail)
   Models/
     Note.swift                    Note, NoteLine, title/preview/markdown derivation
+    MarkdownText.swift            splitting into lines, removing markers for titles
     TalkTimestamp.swift           whole-minutes value, formatting, parsing, validation
     TimestampConflicts.swift      pure check which timestamps are out of order or duplicate
   Storage/
     NotesRepository.swift
+    StoredLines.swift             JSON format of a note's lines
     NoteRecord.swift              SwiftData model and conversion to/from Note
     SwiftDataNotesRepository.swift
     NotesStore.swift              @MainActor @Observable: notes list, selection, debounced saves
@@ -184,6 +190,7 @@ TimedTalksTests/
   MarkdownStylerTests.swift
   NotesRepositoryTests.swift
   NotesStoreTests.swift
+  NoteTests.swift
   PresentationTimelineTests.swift
   PresenterSessionTests.swift
   ScrollStepperTests.swift
@@ -582,9 +589,9 @@ comes before anything is built on top of it.
   pending save, title/preview derivation, a blank note is not saved before its first edit.
 - Sync smoke test, about ten minutes and thrown away afterwards: with a development container and
   sync turned on once, a note created on one device appears on a second one, and `HistoryObserver`
-  reports it through the `@ModelActor` repository. This needs the Apple Developer account access of
-  M5 already here, and shows problems of SwiftData with CloudKit before four milestones are built on
-  it. Without that access the test moves to the start of M5 and M1 is not blocked.
+  reports it through the `@ModelActor` repository. The steps are in
+  `docs/sync-smoke-test.md`. This needs the Apple Developer account access of M5 already here, and
+  shows problems of SwiftData with CloudKit before four milestones are built on it. Without that access the test moves to the start of M5 and M1 is not blocked.
 
 **Done when:** notes can be created, edited, deleted and survive relaunch on iPhone, iPad and Mac.
 
