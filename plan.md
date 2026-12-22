@@ -11,13 +11,14 @@ so that timestamped lines reach the upper third of the screen at their scheduled
 - A timestamp in whole minutes can be attached to any line from a gutter next to the line.
 - Presenter mode scrolls a note in sync with elapsed time, interpolated smoothly between timestamped
   lines, and adapts to manual scrolling without persisting those corrections.
+- Notes sync between the user's devices through iCloud.
 - SwiftUI, iOS 18+, Swift 6, Swift Testing. The app stays in the existing `TimedTalks/` and
   `TimedTalksTests/` folders, which the Xcode project picks up automatically.
 
 ## Out of scope for the first version
 
-Search, folders/tags, iCloud sync, sharing/collaboration, attachments, handwriting, rich-text
-formatting toolbar, Markdown file export/import, Recently Deleted, watchOS/macOS/visionOS.
+Search, folders/tags, sharing/collaboration, attachments, handwriting, rich-text formatting toolbar,
+Markdown file export/import, Recently Deleted, watchOS/macOS/visionOS.
 
 ## Key decisions
 
@@ -26,7 +27,7 @@ formatting toolbar, Markdown file export/import, Recently Deleted, watchOS/macOS
 | Editor | Custom editor wrapping `UITextView` (TextKit 1, created with `usingTextLayoutManager: false`) in a `UIViewRepresentable`, not SwiftUI `TextEditor` | A gutter aligned to source lines needs line geometry; the focused line needs caret tracking; presenter mode needs direct `contentOffset` control and `UIScrollViewDelegate` hooks that SwiftUI views do not expose. TextKit 1 because TextKit 2 only estimates the position of text that is not laid out yet, and presenter anchors need exact positions for the whole note. |
 | Timestamp unit | Whole minutes only, stored as `Int`; every number the user types means minutes | Keeps entry simple and unambiguous. No decimals and no `mm:ss`. |
 | Line identity | Every line has a stable `UUID` and its text and timestamp live in the note model; the text view's string mirrors the model | Timestamps must stay attached to a line while other lines are inserted, split, joined, or deleted. Stable IDs make that precise. |
-| Persistence | One JSON file per note under `Application Support`, behind a `NotesRepository` protocol | The document is a structured line list with per-line metadata; JSON round-trips that exactly, is trivially testable with a temp directory, and keeps a later move to SwiftData/CloudKit or Markdown file export open. |
+| Persistence | SwiftData with iCloud sync (private CloudKit database), behind a `NotesRepository` protocol; one record per note, its lines stored as one encoded value | SwiftData brings sync without a custom sync engine. Keeping the lines together avoids half-synced notes and line-order problems. The protocol keeps the editor and tests independent of SwiftData. |
 | Presenter scrolling | Reuse the same text view read-only; a `CADisplayLink` drives `contentOffset` | Per-frame control, exact line offsets from the layout manager, and easy detection of manual scrolling versus programmatic scrolling. |
 | Presenter interpolation | Monotone cubic Hermite (PCHIP) through timestamp anchors | Smooth, continuous velocity; passes through every anchor exactly and never overshoots or scrolls backwards. |
 | Manual scroll in presenter | Rebase the schedule by shifting the session's timestamps in memory | Matches the intended mental model: the scroll position the user leaves becomes "now", and the gaps to upcoming timestamps are preserved. The note itself is never modified. |
@@ -64,16 +65,25 @@ struct TalkTimestamp: Codable, Hashable, Sendable, Comparable {
 - Timestamps are metadata, never embedded in the Markdown text, so the note remains clean Markdown
   and timestamps can be added/removed without touching the text or undo history.
 
-### Persistence format
+### Persistence and iCloud sync
 
-`Application Support/TimedTalks/Notes/<uuid>.json`, written atomically:
+The app works with the `Note` struct everywhere; SwiftData is used only inside the storage layer:
+
+```swift
+@Model
+final class NoteRecord {
+    var id: UUID = UUID()
+    var createdAt: Date = Date.now
+    var modifiedAt: Date = Date.now
+    var linesData: Data = Data()   // JSON, see below
+}
+```
+
+`linesData` holds the lines with their timestamps:
 
 ```json
 {
   "schemaVersion": 1,
-  "id": "…",
-  "createdAt": "2026-12-21T10:00:00.000Z",
-  "modifiedAt": "2026-12-21T10:05:00.000Z",
   "lines": [
     { "id": "…", "text": "# Intro", "timestamp": null },
     { "id": "…", "text": "Say hello", "timestamp": 1 }
@@ -83,15 +93,31 @@ struct TalkTimestamp: Codable, Hashable, Sendable, Comparable {
 
 - `TalkTimestamp` encodes as a bare integer (custom single-value `Codable`; the synthesized one would
   write `{"minutes": 1}`). A missing or `null` timestamp means none.
-- Dates are ISO 8601 with milliseconds. `Note` dates are truncated to milliseconds when set, so a
-  save/load round trip is exact.
-- `schemaVersion` belongs to the file format, not to `Note`; the repository adds and checks it. It
-  allows migrations later.
-- A file that fails to decode is skipped and logged, never fatal; the rest of the notes still load.
-- `NotesRepository` (`loadAll()`, `save(_:)`, `delete(id:)`) is implemented by an actor
-  `FileNotesRepository(directory:)`; tests inject a temporary directory.
+- `schemaVersion` belongs to the storage format, not to `Note`. It allows migrations later, and
+  devices with different app versions can sync the same note.
+- A note whose lines cannot be decoded (damaged, or written by a newer app version) is logged, shown
+  as unreadable and never overwritten; all other notes still load.
+- CloudKit rules for the schema: no unique constraints, a default value for every property, optional
+  relationships only (none are needed). After the schema is promoted to production it can only be
+  added to, never changed, so it is reviewed before the first release.
+- Uniqueness of `id` is therefore ensured in code: `save(_:)` looks the record up by `id` and updates
+  it, or inserts a new one.
+- `NotesRepository` (`loadAll()`, `save(_:)`, `delete(id:)`, and a stream of external changes) is
+  implemented by `SwiftDataNotesRepository`, a `@ModelActor`. Tests inject an in-memory container
+  with sync turned off (`cloudKitDatabase: .none`).
 - `NotesStore` issues writes strictly in order, so an older version never overwrites a newer one.
   Deleting a note cancels its pending save, so a debounced write cannot bring it back.
+
+Sync behaviour:
+
+- Without an iCloud account or network the app works normally on local data and syncs later.
+- Changes from other devices update the list. The open note is updated too, unless it has unsaved
+  local edits, in which case the local version is saved and wins. The caret stays on its line (by
+  line ID) and the undo history of that note is cleared.
+- If the same note was edited on two devices while offline, one version wins as a whole; edits are
+  not merged.
+- If the open note is deleted on another device, the editor closes as after a local delete. A running
+  presenter is not affected by any sync change, since it works on a snapshot.
 
 ## Architecture and file layout
 
@@ -105,7 +131,8 @@ TimedTalks/
     TalkTimestamp.swift           whole-minutes value, formatting, parsing, validation
   Storage/
     NotesRepository.swift
-    FileNotesRepository.swift
+    NoteRecord.swift              SwiftData model and conversion to/from Note
+    SwiftDataNotesRepository.swift
     NotesStore.swift              @MainActor @Observable: notes list, selection, debounced saves
   NotesList/
     NotesListView.swift
@@ -129,6 +156,7 @@ TimedTalksTests/
   LineGeometryTests.swift
   LineIdentityReconcilerTests.swift
   MarkdownStylerTests.swift
+  NotesRepositoryTests.swift
   NotesStoreTests.swift
   PresentationTimelineTests.swift
   PresenterSessionTests.swift
@@ -136,11 +164,11 @@ TimedTalksTests/
 ```
 
 State flow: `NotesStore` owns the loaded notes and is the source of truth. `NoteEditorModel` edits
-the selected note in the store in memory on every change; disk writes are debounced (~0.4 s) and
-flushed on note switch, view disappearance and `scenePhase` changes (inside a background task, so the
-write finishes when the app is backgrounded). Timestamp add/edit/remove are immediate edits in the
-model and go through the same save path. Presenter mode receives an immutable snapshot plus its own
-copy of the timestamps and never writes back.
+the selected note in the store in memory on every change; saves are debounced (~0.4 s) and flushed on
+note switch, view disappearance and `scenePhase` changes (inside a background task, so the write
+finishes when the app is backgrounded). Timestamp add/edit/remove are immediate edits in the model
+and go through the same save path. Presenter mode receives an immutable snapshot plus its own copy of
+the timestamps and never writes back.
 
 The first version supports a single window (`UIApplicationSupportsMultipleScenes` = `NO`). Two iPad
 windows editing the same note would otherwise overwrite each other.
@@ -164,9 +192,9 @@ windows editing the same note would otherwise overwrite each other.
 The editor edits the note's Markdown source in a `UITextView` inside the SwiftUI screen.
 
 - The model's `lines` and the text view's string stay in sync. Normal typing flows view → coordinator
-  → reconciler → model; `updateUIView` must never reassign `textView.text` while typing (only when the
-  selected note changes). Text styling is applied through `textStorage` attributes without changing
-  characters.
+  → reconciler → model; `updateUIView` must never reassign `textView.text` while typing (only when
+  the selected note changes or a synced version of it is adopted). Text styling is applied through
+  `textStorage` attributes without changing characters.
 - Line-level edits are reconciled in `LineIdentityReconciler` from the exact replaced range and
   replacement text:
   - Principle: ID and timestamp follow the text that survives the edit.
@@ -213,7 +241,8 @@ The editor edits the note's Markdown source in a `UITextView` inside the SwiftUI
   - Non-focused timestamped lines: their timestamp chip in a secondary style (tap focuses that line
     and opens the popover). *Default choice so the speaker can see the timing while writing; see open
     questions.*
-  - Conflicting timestamps (see below): chip in a warning style, on any line.
+  - Conflicting timestamps (see below): red chip with a warning icon, on any line, focused or not.
+    The icon and the accessibility label make the conflict recognisable without colour.
 - The popover, anchored to the chip or add button (`.presentationCompactAdaptation(.popover)` so it
   stays a popover on iPhone; falls back to a small sheet if the keyboard makes a popover impractical
   on small screens):
@@ -228,11 +257,13 @@ The editor edits the note's Markdown source in a `UITextView` inside the SwiftUI
     (cap the gutter font scaling).
 - Timestamp display/parsing lives in `TalkTimestamp` with unit tests: whole numbers only (including
   the locale's digits), rejects negative, decimal, `mm:ss`, out-of-range and empty input.
-- Timestamps must increase down the note. Conflicts are flagged, not blocked: the largest set of
-  timestamps that strictly increases in document order is kept (earlier lines win ties), and every
-  other timestamp is flagged. So one typo (`1` instead of `5`) flags only that line, and of two lines
-  with the same minute the lower one is flagged. The popover says what is wrong, e.g. "Not later than
-  line 12 (4 min)". The flag is computed by `PresentationTimeline`, never stored.
+- Timestamps must strictly increase down the note. Conflicts never block typing or saving, but they
+  block presenting until they are corrected (see Presenter mode). The largest set of timestamps that
+  strictly increases in document order counts as correct (earlier lines win ties), and every other
+  timestamp is a conflict and shown in red. So one typo (`1` instead of `5`) marks only that line,
+  and of two lines with the same minute the lower one is marked. The popover says what is wrong, e.g.
+  "Not later than line 12 (4 min)". Conflicts are computed by `PresentationTimeline`, never stored,
+  and update immediately when a timestamp or the line order changes.
 
 ### Presenter mode
 
@@ -240,6 +271,11 @@ Entered from a Present button in the editor toolbar. Full-screen view with a sli
 time `mm:ss`, Start/Pause, text size, Done) and the note rendered read-only in the shared text view;
 no gutter, no keyboard, no editing. Entering takes a snapshot: original line timestamps plus a
 session copy that presenter mode may adjust.
+
+The presenter does not open while the note has any conflicting timestamp. Tapping Present then shows
+an alert with the number of conflicts, e.g. "2 timestamps need correcting", and a "Show" button that
+scrolls to the first one and focuses its line. The Present button stays tappable rather than
+disabled, so the reason is always visible.
 
 #### Controls
 
@@ -276,10 +312,11 @@ $$p_\ell = \operatorname{clamp}\!\left(y_\ell + \tfrac{r_\ell}{2} - \tfrac{H}{3}
 Only lines in the top third of the note are affected by the clamp; they are already visible at the
 start and stay at or above the one-third mark.
 
-Anchors are $(t_k, p_k)$ with $t_k = 60 \cdot \text{minutes}_\ell$ in document order. Conflicting
-timestamps, as flagged in the editor, are ignored, so times strictly increase and positions never
-decrease. An implicit start anchor $(0, 0)$ represents the top of the note, unless a line has an
-explicit timestamp of 0, which then defines the start position.
+Anchors are $(t_k, p_k)$ with $t_k = 60 \cdot \text{minutes}_\ell$ in document order. The presenter
+only opens without conflicts, so times strictly increase and positions never decrease; building a
+timeline from conflicting timestamps fails instead of guessing an order. An implicit start anchor
+$(0, 0)$ represents the top of the note, unless a line has an explicit timestamp of 0, which then
+defines the start position.
 
 The base curve $Y_{\text{base}}(t)$ is monotone cubic Hermite (PCHIP) interpolation through the
 anchors, constant before the first and after the last anchor. The slope at the first and last anchor
@@ -353,11 +390,12 @@ This is the riskiest part of the app, so it comes before anything is built on to
 
 ### M1 — Notes core
 
-- `Note`/`NoteLine`/`TalkTimestamp` models, `FileNotesRepository`, `NotesStore` with debounced,
-  ordered saves. Turn off multiple windows in the project.
+- `Note`/`NoteLine`/`TalkTimestamp` models, `NoteRecord`, `SwiftDataNotesRepository`, `NotesStore`
+  with debounced, ordered saves. The schema follows the CloudKit rules from the start; sync itself
+  stays off until M5. Turn off multiple windows in the project.
 - `RootView` with `NavigationSplitView`, `NotesListView`, row view, empty state, create/delete/
   confirmation, empty-note discard, basic plain-text editor (`TextEditor` acceptable for this step).
-- Unit tests: repository round-trip/delete/corrupt file, store ordering and flush, delete with a
+- Unit tests: repository round-trip/delete/unreadable note, store ordering and flush, delete with a
   pending save, title/preview derivation.
 
 **Done when:** notes can be created, edited, deleted and survive relaunch on iPhone and iPad.
@@ -375,8 +413,8 @@ renders, and reconciler tests pass.
 ### M3 — Gutter and timestamps
 
 - `NoteEditorModel` timestamp operations, `GutterOverlay` positioned from coordinator geometry,
-  focused-line tracking, add button, chips, conflict flags, `TimestampPopover` add/edit/remove with
-  validation.
+  focused-line tracking, add button, chips, red conflict chips, `TimestampPopover` add/edit/remove
+  with validation.
 - Persistence of timestamps through the normal save path, `TalkTimestamp` parsing/formatting tests,
   accessibility labels.
 
@@ -386,23 +424,36 @@ and relaunch, and only the focused line offers the add button. Unit tests pass.
 ### M4 — Presenter mode
 
 - `PresentationTimeline` (anchors, PCHIP, `offset(at:)`, `invert(offset:near:)`, rebase) with tests
-  covering anchors, uniform spacing, irregular spacing, clamping, ignored conflicts, flat sections,
+  covering anchors, uniform spacing, irregular spacing, clamping, rejected conflicts, flat sections,
   geometry changes, rebase forward/backward/past end and preservation of gaps.
 - `PresenterSession` with session-only timestamp shifts; test that exiting leaves the note unchanged.
 - `PresenterController`: injectable clock, display link loop, manual-scroll detection and rebase,
   `scrollsToTop` suppression, geometry-change handling, idle timer.
 - `PresenterScreen` with rendered Markdown, elapsed clock, Start/Pause, text size and Done button;
-  Present button in editor toolbar; presenter rendering shares `MarkdownStyler`.
+  Present button in editor toolbar with the conflict check and alert; presenter rendering shares
+  `MarkdownStyler`.
 
-**Done when:** presenter mode places the first row of each non-conflicting timestamped line one third
-down the screen at its time (lines in the top third of the note may sit higher), including the last
-line, with smooth interpolation, manual scrolling ahead/behind adjusts upcoming timing smoothly,
-status bar taps do not scroll to top, and exit restores the original note/timestamps.
+**Done when:** presenter mode places the first row of each timestamped line one third down the screen
+at its time (lines in the top third of the note may sit higher), including the last line, with smooth
+interpolation, manual scrolling ahead/behind adjusts upcoming timing smoothly, status bar taps do not
+scroll to top, a note with conflicts cannot be presented, and exit restores the original
+note/timestamps.
 
-### M5 — Polish and QA
+### M5 — iCloud sync
+
+- Add the iCloud (CloudKit) and Background Modes (remote notifications) capabilities and a container;
+  this needs admin access to the Apple Developer account. Turn sync on in the model configuration.
+- Initialise the CloudKit development schema, review it, and promote it to production before the
+  first TestFlight or App Store build.
+- Handle external changes in `NotesStore` and the open editor as described under sync behaviour.
+
+**Done when:** creating, editing and deleting notes, including timestamps, on one device shows up on
+another; offline edits sync later; typing is never interrupted by an incoming change.
+
+### M6 — Polish and QA
 
 - iPad layout refinements, keyboard/caret visibility, dynamic type, accessibility audit of gutter and
-  popover, long-note performance check, corrupt-note handling surfaced in UI, README usage notes.
+  popover, long-note performance check, unreadable-note handling surfaced in UI, README usage notes.
 - Manual QA checklist run on iPhone and iPad simulators/devices.
 
 ## Testing and QA
@@ -417,21 +468,26 @@ Automated (`TimedTalksTests`, Swift Testing; run via `xcodebuild test -scheme Ti
 - `LineIdentityReconcilerTests`: typing, split, Return at line start, join, multi-line
   replace/paste/delete, cut and paste, undo restore.
 - `NotesStoreTests`: create/delete/order, debounce and flush, ordered writes, delete with a pending
-  save, reload after restart.
+  save, reload after restart, external changes with and without unsaved local edits, remote delete.
 - `MarkdownStylerTests`: editor styling keeps source characters, code fence changes restyle following
   lines; presenter rendering hides markers, keeps line count, styles blocks.
 - `PresentationTimelineTests`: exact anchor hits, monotone PCHIP values, last line reaches one third,
   start/end hold, conflict detection (typo, duplicate), inversion round-trips and flat sections,
   rebase cases (forward, backward, to top, past end), geometry change keeps the schedule time, and
   gap preservation.
-- `PresenterSessionTests`: timestamp shifts are session-only; note snapshot unchanged after exit.
+- `NotesRepositoryTests`: round trip, update instead of duplicate, delete, unreadable note is kept.
+- `PresenterSessionTests`: a note with conflicts is refused; timestamp shifts are session-only; note
+  snapshot unchanged after exit.
 
 Manual QA checklist (iPhone and iPad):
 
 - Create, edit, switch, delete notes; autosave survives app relaunch and backgrounding.
 - Gutter add button appears only on the focused line and moves with the caret; popover add/edit/
-  remove; invalid input rejected; conflicts flagged; keyboard does not hide the field.
+  remove; invalid input rejected; conflicts shown in red; keyboard does not hide the field.
 - Timestamps stay on the right lines when inserting above, splitting, joining, pasting and deleting.
+- Sync between iPhone and iPad (real devices): create, edit, delete, offline edits, incoming change
+  while the note is open.
+- Present is refused with an alert while conflicts exist and works once they are corrected.
 - Presenter: Start/Pause, text size, screen stays awake, smooth motion between lines, correct arrival
   in the upper third, rotation keeps the schedule, manual scroll forward/back then resume, top
   status-bar tap does not jump to top, Done exits without changing timestamps, re-entering starts
@@ -446,5 +502,3 @@ Manual QA checklist (iPhone and iPad):
 3. **Markdown rendering:** line-based subset renderer without dependencies (default) vs adding
    `swift-markdown` for full CommonMark in presenter mode.
 4. **Delete UX:** confirmation dialog immediately (default) vs a Recently Deleted folder later.
-5. **Persistence:** JSON files (default) vs SwiftData. If iCloud sync is planned soon, SwiftData /
-   CloudKit is worth choosing before M1.
