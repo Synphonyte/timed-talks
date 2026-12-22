@@ -107,7 +107,9 @@ struct EditorTextViewTests {
             editor.layOut()
             // Not higher either, or a short note could be scrolled.
             #expect(editor.textView.frame.size == scrollView.contentSize)
-            #expect(try #require(editor.textView.textContainer).size.width == width - 64)
+            // A scroll bar that is always visible takes some of the width.
+            let container = try #require(editor.textView.textContainer)
+            #expect(editor.textView.textContainerOrigin.x + container.size.width == scrollView.contentSize.width - 12)
         }
         editor.replace(17..<17, with: String(repeating: "\nline", count: 100))
         editor.layOut()

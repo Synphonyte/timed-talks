@@ -76,7 +76,7 @@ final class EditorTextView: UITextView {
     /// The point in content space that is shown in the top left corner of the view.
     var visibleOrigin: CGPoint { contentOffset }
 
-    func focus() { becomeFirstResponder() }
+    func focus() { _ = becomeFirstResponder() }
 
     /// UIKit does this by itself when the focus moves to the popover.
     func endTypingStep() {}

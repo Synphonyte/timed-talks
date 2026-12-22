@@ -26,7 +26,7 @@ struct GutterItemView: View {
         if let timestamp = item.timestamp {
             chip(timestamp)
         } else {
-            Image(systemName: "clock.badge.plus")
+            Image(systemName: "plus.circle")
                 .font(.body)
                 .foregroundStyle(.tint)
         }

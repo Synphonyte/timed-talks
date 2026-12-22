@@ -55,6 +55,9 @@ struct LineIdentityReconciler {
     /// If the edit does not lead from the lines to `text`, which should not occur, the lines are
     /// compared with the text instead.
     mutating func update(_ lines: inout [NoteLine], with edit: TextEdit, to text: String, origin: Origin = .edit) {
+        // Not a step: undoing several edits at once stops at the first text that matches, so a step
+        // without a change could be left behind, and redo would no longer fit.
+        guard !lines.haveText(text) else { return }
         let old = lines
         let isKnown = origin != .edit
             && returnToKnownState(&lines, length: text.utf16.count, origin: origin) { step, candidate in
