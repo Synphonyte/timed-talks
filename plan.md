@@ -1,14 +1,14 @@
 # TimedTalks — Implementation Plan
 
 TimedTalks is a Markdown notes app for iPhone and iPad. Notes are edited like in the iOS Notes app,
-each line can carry an optional timestamp in minutes, and a presenter mode auto-scrolls a note so
-that timestamped lines reach the upper third of the screen at their scheduled time.
+each line can carry an optional timestamp in whole minutes, and a presenter mode auto-scrolls a note
+so that timestamped lines reach the upper third of the screen at their scheduled time.
 
 ## Goals
 
 - Note management like iOS Notes: list of notes, create, edit, delete, autosave, on iPhone and iPad.
 - Note bodies are plain Markdown.
-- A timestamp in minutes can be attached to any line from a gutter next to the line.
+- A timestamp in whole minutes can be attached to any line from a gutter next to the line.
 - Presenter mode scrolls a note in sync with elapsed time, interpolated smoothly between timestamped
   lines, and adapts to manual scrolling without persisting those corrections.
 - SwiftUI, iOS 18+, Swift 6, Swift Testing. The app stays in the existing `TimedTalks/` and
@@ -23,7 +23,8 @@ formatting toolbar, Markdown file export/import, Recently Deleted, watchOS/macOS
 
 | Area | Decision | Why |
 | --- | --- | --- |
-| Editor | Custom editor wrapping `UITextView` (TextKit) in a `UIViewRepresentable`, not SwiftUI `TextEditor` | A gutter aligned to source lines needs line geometry; the focused line needs caret tracking; presenter mode needs direct `contentOffset` control and `UIScrollViewDelegate` hooks that SwiftUI views do not expose. |
+| Editor | Custom editor wrapping `UITextView` (TextKit 1, created with `usingTextLayoutManager: false`) in a `UIViewRepresentable`, not SwiftUI `TextEditor` | A gutter aligned to source lines needs line geometry; the focused line needs caret tracking; presenter mode needs direct `contentOffset` control and `UIScrollViewDelegate` hooks that SwiftUI views do not expose. TextKit 1 because TextKit 2 only estimates the position of text that is not laid out yet, and presenter anchors need exact positions for the whole note. |
+| Timestamp unit | Whole minutes only, stored as `Int`; every number the user types means minutes | Keeps entry simple and unambiguous. No decimals and no `mm:ss`. |
 | Line identity | Every line has a stable `UUID` and its text and timestamp live in the note model; the text view's string mirrors the model | Timestamps must stay attached to a line while other lines are inserted, split, joined, or deleted. Stable IDs make that precise. |
 | Persistence | One JSON file per note under `Application Support`, behind a `NotesRepository` protocol | The document is a structured line list with per-line metadata; JSON round-trips that exactly, is trivially testable with a temp directory, and keeps a later move to SwiftData/CloudKit or Markdown file export open. |
 | Presenter scrolling | Reuse the same text view read-only; a `CADisplayLink` drives `contentOffset` | Per-frame control, exact line offsets from the layout manager, and easy detection of manual scrolling versus programmatic scrolling. |
@@ -53,8 +54,8 @@ struct NoteLine: Identifiable, Codable, Hashable, Sendable {
 }
 
 struct TalkTimestamp: Codable, Hashable, Sendable, Comparable {
-    var minutes: Double          // finite, >= 0; 2.5 means 2 min 30 s
-    var seconds: TimeInterval { minutes * 60 }
+    var minutes: Int             // >= 0, whole minutes only
+    var seconds: TimeInterval { TimeInterval(minutes) * 60 }
 }
 ```
 
@@ -71,19 +72,26 @@ struct TalkTimestamp: Codable, Hashable, Sendable, Comparable {
 {
   "schemaVersion": 1,
   "id": "…",
-  "createdAt": "2026-12-21T10:00:00Z",
-  "modifiedAt": "2026-12-21T10:05:00Z",
+  "createdAt": "2026-12-21T10:00:00.000Z",
+  "modifiedAt": "2026-12-21T10:05:00.000Z",
   "lines": [
     { "id": "…", "text": "# Intro", "timestamp": null },
-    { "id": "…", "text": "Say hello", "timestamp": 0.5 }
+    { "id": "…", "text": "Say hello", "timestamp": 1 }
   ]
 }
 ```
 
-- Dates are ISO 8601. `schemaVersion` allows migrations later.
+- `TalkTimestamp` encodes as a bare integer (custom single-value `Codable`; the synthesized one would
+  write `{"minutes": 1}`). A missing or `null` timestamp means none.
+- Dates are ISO 8601 with milliseconds. `Note` dates are truncated to milliseconds when set, so a
+  save/load round trip is exact.
+- `schemaVersion` belongs to the file format, not to `Note`; the repository adds and checks it. It
+  allows migrations later.
 - A file that fails to decode is skipped and logged, never fatal; the rest of the notes still load.
 - `NotesRepository` (`loadAll()`, `save(_:)`, `delete(id:)`) is implemented by an actor
   `FileNotesRepository(directory:)`; tests inject a temporary directory.
+- `NotesStore` issues writes strictly in order, so an older version never overwrites a newer one.
+  Deleting a note cancels its pending save, so a debounced write cannot bring it back.
 
 ## Architecture and file layout
 
@@ -94,7 +102,7 @@ TimedTalks/
     RootView.swift                NavigationSplitView (iPhone: stack, iPad: sidebar + detail)
   Models/
     Note.swift                    Note, NoteLine, title/preview/markdown derivation
-    TalkTimestamp.swift           minutes value, formatting, parsing, validation
+    TalkTimestamp.swift           whole-minutes value, formatting, parsing, validation
   Storage/
     NotesRepository.swift
     FileNotesRepository.swift
@@ -113,11 +121,12 @@ TimedTalks/
     TimestampPopover.swift        add/edit/remove minutes
     MarkdownStyler.swift          line-based Markdown styling for editor and presenter
   Presenter/
-    PresenterScreen.swift         full-screen view + top bar (elapsed time, Done)
+    PresenterScreen.swift         full-screen view + top bar (elapsed time, Start/Pause, text size, Done)
     PresenterController.swift     clock, display link, scroll delegation, lifecycle
-    PresentationTimeline.swift    pure schedule math (anchors, PCHIP, evaluation, inversion, rebase)
+    PresentationTimeline.swift    pure schedule math (anchors, conflicts, PCHIP, evaluation, inversion, rebase)
     PresenterSession.swift        snapshot of note + in-memory shifted timestamps
 TimedTalksTests/
+  LineGeometryTests.swift
   LineIdentityReconcilerTests.swift
   MarkdownStylerTests.swift
   NotesStoreTests.swift
@@ -126,11 +135,15 @@ TimedTalksTests/
   TalkTimestampTests.swift
 ```
 
-State flow: `NotesStore` owns the loaded notes and is the source of truth. `NoteEditorModel` edits the
-selected note in the store in memory on every change; disk writes are debounced (~0.4 s) and flushed
-on note switch, view disappearance and `scenePhase` changes. Timestamp add/edit/remove are immediate
-edits in the model and go through the same save path. Presenter mode receives an immutable snapshot
-plus its own copy of the timestamps and never writes back.
+State flow: `NotesStore` owns the loaded notes and is the source of truth. `NoteEditorModel` edits
+the selected note in the store in memory on every change; disk writes are debounced (~0.4 s) and
+flushed on note switch, view disappearance and `scenePhase` changes (inside a background task, so the
+write finishes when the app is backgrounded). Timestamp add/edit/remove are immediate edits in the
+model and go through the same save path. Presenter mode receives an immutable snapshot plus its own
+copy of the timestamps and never writes back.
+
+The first version supports a single window (`UIApplicationSupportsMultipleScenes` = `NO`). Two iPad
+windows editing the same note would otherwise overwrite each other.
 
 ## Feature specifications
 
@@ -156,20 +169,30 @@ The editor edits the note's Markdown source in a `UITextView` inside the SwiftUI
   characters.
 - Line-level edits are reconciled in `LineIdentityReconciler` from the exact replaced range and
   replacement text:
+  - Principle: ID and timestamp follow the text that survives the edit.
   - Typing inside a line keeps the line's ID and timestamp.
   - Pressing Return splits a line; the first resulting line keeps the old ID and timestamp, the new
-    line gets a new ID and no timestamp.
-  - Joining lines (deleting a newline) keeps the first line's ID and uses the first timestamp found
-    in document order (first line's, otherwise the second line's).
-  - Replacing a range spanning several lines keeps the first line's ID for the first resulting line;
-    other resulting lines get new IDs. Timestamps of removed lines are dropped but cached by text
-    and neighbour in a small "recently removed" list so an undo that restores a deleted line restores
-    its timestamp.
+    line gets a new ID and no timestamp. Exception: Return at the very start of a non-empty line
+    inserts a blank line above, so the blank line is the new one and the text keeps its ID and
+    timestamp.
+  - Joining lines and deleting or replacing a range across lines follow one rule. Lines whose text is
+    removed completely are dropped with their timestamps. If text of both the first and the last line
+    survives in one resulting line, it keeps the first line's ID and the first line's timestamp,
+    otherwise the last line's. If only one of them survives, that line's ID and timestamp are kept.
+    If they end up in separate resulting lines, each keeps its own. Everything in between is new.
+  - A line that was already blank does not count as removed text: joining it with a line that has no
+    timestamp hands its timestamp over.
+  - If no text survives, the first resulting line keeps the first line's ID and timestamp.
+  - Dropped timestamps are cached by text and neighbour in a small "recently removed" list, so an
+    undo that restores a deleted line restores its timestamp. Cutting whole lines and pasting them
+    elsewhere in the same note restores them from the same list; copying does not duplicate them.
   - Any text change not described by an edit (undo/redo, programmatic changes) goes through a diff
     reconciliation that pairs old and new lines in order and applies the same rules best-effort.
 - `MarkdownStyler` styles the source while editing: headings, emphasis, inline code, fenced code
   blocks, list markers, block quotes and rules get typographic styling; syntax markers remain visible
-  but muted. Styling runs per changed line, not over the whole document, to keep long notes fluid.
+  but muted. Styling starts at the changed line and continues downwards only until a line's block
+  state (inside/outside a code fence) is the same as before. Normal typing restyles one line; typing
+  or removing a fence restyles everything it affects.
 - The editor scrolls the caret into view as usual (keyboard avoidance via the standard text view
   behaviour inside SwiftUI's safe area).
 
@@ -180,34 +203,54 @@ The editor edits the note's Markdown source in a `UITextView` inside the SwiftUI
   the scroll view's coordinate space, recomputed on text change, layout change, selection change and
   scroll (throttled to visible lines plus one line of buffer).
 - Focused line = the line containing the caret's active end (`textViewDidChangeSelection`); if the
-  selection spans lines, the line of the end of the selection. The gutter is only interactive while
-  the text view is first responder.
+  selection spans lines, the line of the end of the selection. The add button is shown while the text
+  view is first responder. Opening the popover moves first responder to its field, so the focused
+  line is remembered until the popover closes and focus then returns to the text view. Timestamp
+  chips can always be tapped, also when the keyboard is closed.
 - Gutter content:
   - Focused line, no timestamp: add button (clock/plus icon, ≥ 44×44 pt hit area).
-  - Focused line, has timestamp: timestamp chip showing e.g. `2.5 min`, tap opens the popover.
+  - Focused line, has timestamp: timestamp chip showing e.g. `5 min`, tap opens the popover.
   - Non-focused timestamped lines: their timestamp chip in a secondary style (tap focuses that line
     and opens the popover). *Default choice so the speaker can see the timing while writing; see open
     questions.*
+  - Conflicting timestamps (see below): chip in a warning style, on any line.
 - The popover, anchored to the chip or add button (`.presentationCompactAdaptation(.popover)` so it
   stays a popover on iPhone; falls back to a small sheet if the keyboard makes a popover impractical
   on small screens):
-  - Minutes text field with a decimal number pad, locale-aware decimal separator, initial value
-    selected for direct typing. Prefill when adding: timestamp of the nearest timestamped line above,
-    otherwise `0`.
-  - ±1 minute steppers next to the field.
-  - Save/Add button disabled while the value is not a finite number ≥ 0; inline validation message.
+  - Minutes text field with a number pad, whole minutes only; an existing value is selected for
+    direct typing. When adding, the field starts empty: prefilling the previous line's value would
+    create a duplicate if saved unchanged.
+  - ±1 minute steppers next to the field, never below 0. From an empty field they start at the
+    nearest timestamp above, otherwise at 0.
+  - Save/Add button disabled while the value is not a whole number ≥ 0; inline validation message.
   - "Remove timestamp" destructive button when editing an existing timestamp.
   - Accessibility labels with the line number and value; chips remain reachable with Dynamic Type
     (cap the gutter font scaling).
-- Timestamp display/parsing lives in `TalkTimestamp` with unit tests: trims trailing zeros
-  (`2`, `2.5`), rejects negative/NaN/empty input.
+- Timestamp display/parsing lives in `TalkTimestamp` with unit tests: whole numbers only (including
+  the locale's digits), rejects negative, decimal, `mm:ss`, out-of-range and empty input.
+- Timestamps must increase down the note. Conflicts are flagged, not blocked: the largest set of
+  timestamps that strictly increases in document order is kept (earlier lines win ties), and every
+  other timestamp is flagged. So one typo (`1` instead of `5`) flags only that line, and of two lines
+  with the same minute the lower one is flagged. The popover says what is wrong, e.g. "Not later than
+  line 12 (4 min)". The flag is computed by `PresentationTimeline`, never stored.
 
 ### Presenter mode
 
 Entered from a Present button in the editor toolbar. Full-screen view with a slim top bar (elapsed
-time `mm:ss`, Done) and the note rendered read-only in the shared text view; no gutter, no keyboard,
-no editing. Entering takes a snapshot: original line timestamps plus a session copy that presenter
-mode may adjust.
+time `mm:ss`, Start/Pause, text size, Done) and the note rendered read-only in the shared text view;
+no gutter, no keyboard, no editing. Entering takes a snapshot: original line timestamps plus a
+session copy that presenter mode may adjust.
+
+#### Controls
+
+- The presenter opens ready but stopped at `0:00`; the clock starts when the speaker taps Start, so
+  it can be opened before the talk begins.
+- Pause freezes clock and scrolling; Resume continues from there. Scrolling while paused rebases
+  against the frozen time. Leaving and re-entering restarts.
+- Text size can be made larger or smaller at any time. The size is an app-wide setting, separate from
+  the editor's text size.
+- The screen must not lock during a talk: `UIApplication.shared.isIdleTimerDisabled` is `true` while
+  the presenter is visible and reset when it closes.
 
 #### Rendering
 
@@ -221,50 +264,58 @@ mode may adjust.
 
 #### Schedule math (`PresentationTimeline`, pure and unit-tested)
 
-Let $H$ be the viewport height, $C$ the content height, $M = \max(0, C - H)$ the maximum content
-offset (all in points; insets accounted for). For a timestamped line $\ell$ with content-space top
-$y_\ell$ and height $h_\ell$, its anchor offset is its vertical center placed one third down the
-screen, clamped to the scrollable range:
+Let $H$ be the viewport height and $C$ the height of the text (all in points; insets accounted for).
+Empty space of $\tfrac{2}{3}H$ is added below the text so that even the last line can reach the upper
+third. The maximum content offset is therefore $M = \max(0, C - \tfrac{H}{3})$. For a timestamped
+line $\ell$ let $y_\ell$ be the content-space top and $r_\ell$ the height of its *first visual row*.
+A source line can be a long wrapped paragraph, and its beginning is what must be readable at the
+scheduled time. The anchor offset places the center of that row one third down the screen:
 
-$$p_\ell = \operatorname{clamp}\!\left(y_\ell + \tfrac{h_\ell}{2} - \tfrac{H}{3},\; 0,\; M\right)$$
+$$p_\ell = \operatorname{clamp}\!\left(y_\ell + \tfrac{r_\ell}{2} - \tfrac{H}{3},\; 0,\; M\right)$$
 
-Anchors are $(t_k, p_k)$ with $t_k = 60 \cdot \text{minutes}_\ell$ in document order. An implicit
-start anchor $(0, 0)$ represents the top of the note at presenter start. Anchors are normalised to be
-monotone: timestamps are expected to increase down the note; if they do not, anchors are sorted by
-time and positions are clamped to be non-decreasing (so the view never scrolls backwards). Timestamps
-duplicated at the same time collapse to the lowest line's position.
+Only lines in the top third of the note are affected by the clamp; they are already visible at the
+start and stay at or above the one-third mark.
+
+Anchors are $(t_k, p_k)$ with $t_k = 60 \cdot \text{minutes}_\ell$ in document order. Conflicting
+timestamps, as flagged in the editor, are ignored, so times strictly increase and positions never
+decrease. An implicit start anchor $(0, 0)$ represents the top of the note, unless a line has an
+explicit timestamp of 0, which then defines the start position.
 
 The base curve $Y_{\text{base}}(t)$ is monotone cubic Hermite (PCHIP) interpolation through the
-anchors, constant before the first and after the last anchor. It hits every anchor exactly, has
-continuous velocity, and never overshoots. `offset(at:)` and `invert(offset:)` (binary search on the
-monotone curve) are pure functions; presenter sessions evaluate the base curve with a cumulative
-time shift as described below.
+anchors, constant before the first and after the last anchor. The slope at the first and last anchor
+is set to 0, so scrolling eases in and out. The curve hits every anchor exactly, has continuous
+velocity, and never overshoots. `offset(at:)` and `invert(offset:near:)` are pure functions. Where
+the curve is flat, many times share one offset; `invert` then returns the time closest to `near`;
+presenter sessions evaluate the base curve with a cumulative time shift as described below.
 
 #### Driving the scroll
 
-- Presenter starts at offset 0 with elapsed time 0. A `CADisplayLink` on the main run loop in
+- Presenter starts at `offset(at: 0)` with elapsed time 0. A `CADisplayLink` on the main run loop in
   `.common` mode evaluates `offset(at: elapsed)` each frame and sets `contentOffset` directly
   (`animated: false`). The clock is injectable so tests can drive time deterministically.
-- Elapsed time uses a monotonic clock (`ContinuousClock`) and starts when the presenter view appears.
+- Elapsed time uses a monotonic clock (`ContinuousClock`), starts with the Start button and excludes
+  paused time.
 
 #### Manual scrolling
 
 The user may scroll at any time; the display link stops writing offsets while the user interacts
-(`scrollViewWillBeginDragging`), the clock keeps running, and the system's deceleration runs
-untouched. When the scroll view comes to rest (`scrollViewDidEndDragging(willDecelerate:)` or
-`scrollViewDidEndDecelerating` with neither dragging nor decelerating), the session rebases by
-adjusting its in-memory timestamps:
+(`isTracking`, `isDragging` or `isDecelerating`), the clock keeps running, and the system's
+deceleration runs untouched. The interaction is over when all three are false again, which the
+display link checks each frame. This also covers a finger that only rested on the screen without
+dragging. The session then rebases by adjusting its in-memory timestamps:
 
 - The session keeps the note's anchors and a single cumulative time shift $\delta$ (initially 0).
   A line's effective timestamp is $t_k + \delta$, so the presented offset at elapsed time $e$ is
   $Y_{\text{base}}(e - \delta)$: shifting all timestamps by the same amount translates the base curve
   in time without changing its shape.
 - At rest, capture the offset $y^*$ and elapsed time $t^*$. If $y^*$ lies in the curve's position
-  range, find $s$ with $Y_{\text{base}}(s) = y^*$ by inversion and set $\delta = t^* - s$. The position
-  the user left is now exactly where the schedule is at "now", and every upcoming timestamped line
-  keeps its interval relative to that position: scrolling ahead moves upcoming timestamps earlier,
-  scrolling back pushes them later. This works in both directions, including back to the top
-  ($s = 0$).
+  range, find $s$ with $Y_{\text{base}}(s) = y^*$ by inversion, choosing the $s$ closest to the
+  current schedule time $t^* - \delta$, and set $\delta = t^* - s$. The position the user left is now
+  exactly where the schedule is at "now", and every upcoming timestamped line keeps its interval
+  relative to that position: scrolling ahead moves upcoming timestamps earlier, scrolling back pushes
+  them later. This works in both directions, including back to the top.
+- Choosing the closest $s$ matters where the curve is flat, typically at the top: a small nudge that
+  ends at the same offset leaves the schedule unchanged instead of restarting the flat section.
 - Lines whose effective time is now in the past are simply behind the current position. If the user
   scrolled below the last anchor's position ($y^* > p_{\text{last}}$), nothing is scheduled below, so
   the view is held at $y^*$ until the next manual scroll; scrolling back into the curve's range
@@ -280,21 +331,34 @@ presenter mode starts again from the stored values with $\delta = 0$.
   `scrollViewShouldScrollToTop`) so tapping the status bar does not jump to the top, as it normally
   would. The custom top bar's Done button and elapsed clock live above the text view and are not part
   of the scroll view.
-- Rotation, Split View resizing or Dynamic Type changes during presenting recompute line anchors and
-  rebase at the current resting position so the view does not jump or fight the user.
+- Rotation, Split View resizing, Dynamic Type or presenter text size changes rewrap the text, so an
+  old offset no longer means the same line. They recompute the anchors and rebuild the curve but keep
+  $\delta$; the view then shows `offset(at:)` for the unchanged schedule time. They never rebase. If
+  the view is held below the last anchor, the topmost visible line is kept in place instead.
 - Notes without any timestamps can still be presented; the view simply stays at the top with no
   autoscroll.
 - Exiting presenter returns to the editor with the note unchanged.
 
 ## Milestones
 
+### M0 — Presenter spike
+
+- Throwaway-quality presenter with a hard-coded note and timestamps: TextKit 1 text view, anchors,
+  curve, display link, manual scroll and rebase. No storage or editor.
+- Check on a real iPhone and iPad: smoothness at slow reading speed, exact line positions, rotation,
+  a manual scroll during playback.
+
+**Done when:** the scrolling feels right on both devices, or the presenter design has been adjusted.
+This is the riskiest part of the app, so it comes before anything is built on top of it.
+
 ### M1 — Notes core
 
-- `Note`/`NoteLine`/`TalkTimestamp` models, `FileNotesRepository`, `NotesStore` with debounced saves.
+- `Note`/`NoteLine`/`TalkTimestamp` models, `FileNotesRepository`, `NotesStore` with debounced,
+  ordered saves. Turn off multiple windows in the project.
 - `RootView` with `NavigationSplitView`, `NotesListView`, row view, empty state, create/delete/
   confirmation, empty-note discard, basic plain-text editor (`TextEditor` acceptable for this step).
-- Unit tests: repository round-trip/delete/corrupt file, store ordering and flush, title/preview
-  derivation.
+- Unit tests: repository round-trip/delete/corrupt file, store ordering and flush, delete with a
+  pending save, title/preview derivation.
 
 **Done when:** notes can be created, edited, deleted and survive relaunch on iPhone and iPad.
 
@@ -302,7 +366,7 @@ presenter mode starts again from the stored values with $\delta = 0$.
 
 - Replace `TextEditor` with `MarkdownTextView` + `EditorCoordinator` + `LineGeometry`.
 - Implement `MarkdownStyler` for the editor subset and wire styling to changed lines.
-- Implement `LineIdentityReconciler` with all edit/join/split/undo rules and tests.
+- Implement `LineIdentityReconciler` with all edit/join/split/undo/cut-paste rules and tests.
 - Guardrails: never reset text while editing, styling does not touch characters or undo history.
 
 **Done when:** editing feels the same as M1, line IDs are tracked correctly across edits, styling
@@ -311,8 +375,9 @@ renders, and reconciler tests pass.
 ### M3 — Gutter and timestamps
 
 - `NoteEditorModel` timestamp operations, `GutterOverlay` positioned from coordinator geometry,
-  focused-line tracking, add button, chips, `TimestampPopover` add/edit/remove with validation.
-- Persistence of timestamps through the release mechanism, `TalkTimestamp` parsing/formatting tests,
+  focused-line tracking, add button, chips, conflict flags, `TimestampPopover` add/edit/remove with
+  validation.
+- Persistence of timestamps through the normal save path, `TalkTimestamp` parsing/formatting tests,
   accessibility labels.
 
 **Done when:** timestamps can be added, edited and removed on any line, stay attached through edits
@@ -320,17 +385,18 @@ and relaunch, and only the focused line offers the add button. Unit tests pass.
 
 ### M4 — Presenter mode
 
-- `PresentationTimeline` (anchors, PCHIP, `offset(at:)`, `invert(offset:)`, rebase) with tests
-  covering anchors, uniform spacing, irregular spacing, clamping, duplicates, out-of-order input,
-  rebase forward/backward/past end and preservation of gaps.
+- `PresentationTimeline` (anchors, PCHIP, `offset(at:)`, `invert(offset:near:)`, rebase) with tests
+  covering anchors, uniform spacing, irregular spacing, clamping, ignored conflicts, flat sections,
+  geometry changes, rebase forward/backward/past end and preservation of gaps.
 - `PresenterSession` with session-only timestamp shifts; test that exiting leaves the note unchanged.
 - `PresenterController`: injectable clock, display link loop, manual-scroll detection and rebase,
-  `scrollsToTop` suppression, geometry-change handling.
-- `PresenterScreen` with rendered Markdown, elapsed clock and Done button; Present button in editor
-  toolbar; presenter rendering shares `MarkdownStyler`.
+  `scrollsToTop` suppression, geometry-change handling, idle timer.
+- `PresenterScreen` with rendered Markdown, elapsed clock, Start/Pause, text size and Done button;
+  Present button in editor toolbar; presenter rendering shares `MarkdownStyler`.
 
-**Done when:** presenter mode places each timestamped line's center one third down the screen at its
-time with smooth interpolation, manual scrolling ahead/behind adjusts upcoming timing smoothly,
+**Done when:** presenter mode places the first row of each non-conflicting timestamped line one third
+down the screen at its time (lines in the top third of the note may sit higher), including the last
+line, with smooth interpolation, manual scrolling ahead/behind adjusts upcoming timing smoothly,
 status bar taps do not scroll to top, and exit restores the original note/timestamps.
 
 ### M5 — Polish and QA
@@ -341,41 +407,44 @@ status bar taps do not scroll to top, and exit restores the original note/timest
 
 ## Testing and QA
 
-Automated (`TimedTalksTests`, Swift Testing; run via `xcodebuild test -scheme TimedTalks`):
+Automated (`TimedTalksTests`, Swift Testing; run via `xcodebuild test -scheme TimedTalks -destination
+'platform=iOS Simulator,name=<simulator name>'`):
 
-- `TalkTimestampTests`: formatting, locale decimal parsing, validation, comparison.
-- `LineIdentityReconcilerTests`: typing, split, join, multi-line replace/paste, delete, undo restore.
-- `NotesStoreTests`: create/delete/order, debounce and flush, reload after restart.
-- `MarkdownStylerTests`: editor styling keeps source characters; presenter rendering hides markers,
-  keeps line count, styles blocks.
-- `PresentationTimelineTests`: exact anchor hits, monotone PCHIP values, clamping, start/end hold,
-  duplicates, out-of-order normalisation, inversion round-trips, rebase cases (forward, backward, to
-  top, past end) and gap preservation.
+- `TalkTimestampTests`: formatting, whole-number parsing, validation, comparison, encoding as an
+  integer.
+- `LineGeometryTests`: a real text view with wrapped lines and mixed fonts reports correct row
+  positions, also far below the visible area.
+- `LineIdentityReconcilerTests`: typing, split, Return at line start, join, multi-line
+  replace/paste/delete, cut and paste, undo restore.
+- `NotesStoreTests`: create/delete/order, debounce and flush, ordered writes, delete with a pending
+  save, reload after restart.
+- `MarkdownStylerTests`: editor styling keeps source characters, code fence changes restyle following
+  lines; presenter rendering hides markers, keeps line count, styles blocks.
+- `PresentationTimelineTests`: exact anchor hits, monotone PCHIP values, last line reaches one third,
+  start/end hold, conflict detection (typo, duplicate), inversion round-trips and flat sections,
+  rebase cases (forward, backward, to top, past end), geometry change keeps the schedule time, and
+  gap preservation.
 - `PresenterSessionTests`: timestamp shifts are session-only; note snapshot unchanged after exit.
 
 Manual QA checklist (iPhone and iPad):
 
 - Create, edit, switch, delete notes; autosave survives app relaunch and backgrounding.
 - Gutter add button appears only on the focused line and moves with the caret; popover add/edit/
-  remove; invalid input rejected; keyboard does not hide the field.
+  remove; invalid input rejected; conflicts flagged; keyboard does not hide the field.
 - Timestamps stay on the right lines when inserting above, splitting, joining, pasting and deleting.
-- Presenter: smooth motion between lines, correct arrival in the upper third, rotation keeps position,
-  manual scroll forward/back then resume, top status-bar tap does not jump to top, Done exits without
-  changing timestamps, re-entering starts from original values.
+- Presenter: Start/Pause, text size, screen stays awake, smooth motion between lines, correct arrival
+  in the upper third, rotation keeps the schedule, manual scroll forward/back then resume, top
+  status-bar tap does not jump to top, Done exits without changing timestamps, re-entering starts
+  from original values.
 
 ## Open questions
 
-1. **Timestamp granularity:** is a fractional minute like `2.5` enough (default, decimal minutes
-   with decimal pad), or should `mm:ss` entry also be accepted? The plan stores minutes as `Double`
-   and accepts decimal minutes only; `mm:ss` parsing would be a small addition to `TalkTimestamp`.
-2. **Unfocused timestamps:** default shows chips on all timestamped lines (dimmed). Should they only
+1. **Unfocused timestamps:** default shows chips on all timestamped lines (dimmed). Should they only
    appear for the focused line as literally specified? Easy to flip in `GutterOverlay` filtering.
-3. **Presenter controls:** default top bar shows elapsed time and Done only. Add Pause/Resume (frozen
-   clock + frozen scroll) and/or Restart? Pause would also stop time during manual rebasing.
-4. **Markdown rendering:** line-based subset renderer without dependencies (default) vs adding
+2. **Text after the last timestamp:** default holds at the last timestamped line, so longer text
+   below it needs manual scrolling. Hint in the editor to add a timestamp near the end instead?
+3. **Markdown rendering:** line-based subset renderer without dependencies (default) vs adding
    `swift-markdown` for full CommonMark in presenter mode.
-5. **Delete UX:** confirmation dialog immediately (default) vs a Recently Deleted folder later.
-6. **Persistence:** JSON files (default) vs SwiftData. If iCloud sync is planned soon, SwiftData /
+4. **Delete UX:** confirmation dialog immediately (default) vs a Recently Deleted folder later.
+5. **Persistence:** JSON files (default) vs SwiftData. If iCloud sync is planned soon, SwiftData /
    CloudKit is worth choosing before M1.
-7. **Timestamp ordering:** default normalises out-of-order or duplicate timestamps silently in
-   presenter mode. Prefer flagging them in the editor instead?
