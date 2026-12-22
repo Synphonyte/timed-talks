@@ -115,9 +115,12 @@ final class NoteRecord {
 - `NotesRepository` (`loadAll()`, `save(_:)`, `delete(id:)`, and a stream of external changes) is
   implemented by `SwiftDataNotesRepository`, a `@ModelActor`. Tests inject an in-memory container
   with sync turned off (`cloudKitDatabase: .none`).
-- External changes are noticed with SwiftData's `HistoryObserver`. It also reports the app's own
-  saves, so after each event the notes are reloaded and compared, and only real differences are
-  passed on.
+- External changes are noticed with SwiftData's `HistoryObserver`. The repository's context sets a
+  transaction author, and transactions with that author are the app's own saves and are skipped.
+  For every other transaction only the notes it names are reloaded and passed on. The exact
+  signature of `HistoryObserver` is checked against the SDK in M1.
+- A new blank note exists only in memory. It is saved with its first text or timestamp, so an empty
+  note never shows up on other devices and disappears again.
 - `NotesStore` issues writes strictly in order, so an older version never overwrites a newer one.
   Deleting a note cancels its pending save, so a debounced write cannot bring it back.
 
@@ -132,6 +135,11 @@ Sync behaviour:
   not merged.
 - If the open note is deleted on another device, the editor closes as after a local delete. A running
   presenter is not affected by any sync change, since it works on a snapshot.
+- The note list shows a small sync status, so that it is visible whether a talk written on the Mac
+  has arrived before presenting: "Syncing…" while an import or export is running, "Updated" with
+  the time of the last finished import, and "Not syncing" with the reason after an error or without
+  an iCloud account. It comes from `NSPersistentCloudKitContainer.eventChangedNotification`, which
+  the container underneath SwiftData posts. Opening the presenter never waits for a sync.
 
 ## Architecture and file layout
 
@@ -165,7 +173,7 @@ TimedTalks/
     TimestampPopover.swift        add/edit/remove minutes
     MarkdownStyler.swift          line-based Markdown styling for editor and presenter
   Presenter/                      screen and controller inside #if os(iOS)
-    PresenterScreen.swift         full-screen view + top bar (elapsed time, Start/Pause, text size, Done)
+    PresenterScreen.swift         full-screen view + top bar (elapsed time, shift, Start/Pause, text size, Done)
     PresenterController.swift     clock, display link, scroll delegation, lifecycle
     PresentationTimeline.swift    pure schedule math (anchors, current position, inversion, rebase)
     ScrollStepper.swift           pure step logic (reading zone, when to step, target, easing)
@@ -217,6 +225,14 @@ rules below apply to both platforms; `UITextView` names stand for their `NSTextV
   → reconciler → model; `updateUIView`/`updateNSView` must never reassign the text while typing (only
   when the selected note changes or a synced version of it is adopted). Text styling is applied
   through `textStorage` attributes without changing characters.
+- Every change of the text is taken from the text storage delegate (`didProcessEditing`, with the
+  edited range and the change in length; attribute-only edits are ignored). It reports all changes,
+  also undo and redo, dictation, drag and drop, autocorrection and Writing Tools, for which
+  `shouldChangeTextIn` is not called reliably.
+- A line ends only at `\n`. Other line and paragraph breaks (`\r\n`, `\r`, U+2028, U+2029, U+0085)
+  are replaced by `\n` in everything that is typed, pasted or dropped, before it reaches the text
+  storage, and when a note is loaded or adopted from sync. Otherwise TextKit would break paragraphs
+  where the model has none, and one source line would no longer be one layout fragment.
 - Line-level edits are reconciled in `LineIdentityReconciler` from the exact replaced range and
   replacement text:
   - Principle: ID and timestamp follow the text that survives the edit.
@@ -236,8 +252,9 @@ rules below apply to both platforms; `UITextView` names stand for their `NSTextV
   - Dropped timestamps are cached by text and neighbour in a small "recently removed" list, so an
     undo that restores a deleted line restores its timestamp. Cutting whole lines and pasting them
     elsewhere in the same note restores them from the same list; copying does not duplicate them.
-  - Any text change not described by an edit (undo/redo, programmatic changes) goes through a diff
-    reconciliation that pairs old and new lines in order and applies the same rules best-effort.
+  - Undo and redo arrive as ordinary edits with an exact range. Only if the reported range does not
+    match the text (a safety net that should not occur) a diff reconciliation pairs old and new
+    lines in order and applies the same rules best-effort.
 - `MarkdownStyler` styles the source while editing: headings, emphasis, inline code, fenced code
   blocks, list markers, block quotes and rules get typographic styling; syntax markers remain visible
   but muted. Styling starts at the changed line and continues downwards only until a line's block
@@ -256,6 +273,9 @@ rules below apply to both platforms; `UITextView` names stand for their `NSTextV
   `textViewportLayoutController(_:configureRenderingSurfaceFor:)` collects the frame of each laid-out
   line, and `textViewportLayoutControllerDidLayout` reports them. Only visible lines are involved,
   and their positions are exact.
+- Fragment frames are in text container coordinates. `LineGeometry` converts them to content space
+  in one place by adding the text container inset (on the Mac the text container origin), and
+  nothing else does this conversion.
 - Presenter: before the first frame, and again after every change of width or text size, the whole
   note is laid out (`ensureLayout(for: documentRange)`) and the positions of all visual rows are read
   once from top to bottom. Content height comes from the last fragment, not from an estimate. The
@@ -315,14 +335,15 @@ rules below apply to both platforms; `UITextView` names stand for their `NSTextV
   with the earliest lines: compare their line numbers in order, the smaller first difference wins),
   and every other timestamp is a conflict and shown in red. So one typo (`1` instead of `5`) marks
   only that line, and of two lines with the same minute the lower one is marked. The popover says
-  what is wrong, e.g. "Not later than line 12 (4 min)". Conflicts are computed by
+  what is wrong, in the direction that applies: "Not later than line 12 (4 min)" for a value that
+  is too low, "Not earlier than line 20 (9 min)" for one that is too high. Conflicts are computed by
   `TimestampConflicts`, never stored, and update immediately when a timestamp or the line order
   changes.
 
 ### Presenter mode (iPhone and iPad)
 
 Entered from a Present button in the editor toolbar. Full-screen view with a slim top bar (elapsed
-time `mm:ss`, Start/Pause, text size, Done) and the note rendered read-only in the shared text view;
+time `mm:ss`, schedule shift, Start/Pause, text size, Done) and the note rendered read-only in the shared text view;
 no gutter, no keyboard, no editing. Entering takes a snapshot: original line timestamps plus a
 session copy that presenter mode may adjust.
 
@@ -342,6 +363,32 @@ disabled, so the reason is always visible.
   the editor's text size.
 - The screen must not lock during a talk: `UIApplication.shared.isIdleTimerDisabled` is `true` while
   the presenter is visible and reset when it closes.
+- Leaving the app during a talk (a call, Control Centre, another app) does not stop the talk: the
+  clock keeps running, also while the display link is suspended. Back in the foreground the idle
+  timer is set again and the normal rule applies at once, so if the current row has passed the
+  lower third, one step brings it to the upper third. There is no grace period, since nothing was
+  scrolled by hand. If the system ended the app meanwhile, the presenter starts over.
+
+#### Schedule shift in the top bar
+
+Manual scrolling shifts the schedule (see Manual scrolling), and the elapsed time alone then no
+longer tells the speaker whether the talk is on time. The top bar therefore shows the accumulated
+shift $\delta$ next to the elapsed time. Nothing is marked in the text.
+
+- Direction: plus means later than planned, minus means earlier. `+2 min` says that every upcoming
+  timestamp is now reached 2 minutes later than written, so the talk ends 2 minutes late; `−2 min`
+  says 2 minutes early. Scrolling back or holding the text gives plus, scrolling ahead gives minus.
+- Rounding: to the nearest whole minute, halves away from zero (90 s is `+2 min`, 89 s is
+  `+1 min`), with the sign always shown.
+- No shift: while the rounded value is 0, that is less than 30 s either way, nothing is shown.
+- Nothing scheduled: a note without timestamps never shows a shift. While the schedule is inactive
+  (the text was scrolled below the last timestamped line or above a line with timestamp 0), a dash
+  `–` is shown instead of a number, because no time belongs to that position.
+- The value changes only when an interaction ends, not while the text is being scrolled, and never
+  by itself. It is in the secondary text colour; red stays reserved for conflicts.
+- Accessibility label in words, e.g. "2 minutes later than planned", "Outside the schedule".
+- The display is a pure function of the session (`shiftDisplay`: hidden, a signed number of
+  minutes, or the dash) and unit-tested.
 
 #### Rendering
 
@@ -364,11 +411,18 @@ so times and positions strictly increase; building a timeline from conflicting t
 instead of guessing an order. An implicit start anchor at time 0 is the first row of the note, unless
 a line has an explicit timestamp of 0, which then is the start.
 
+One exception: if the first line has a timestamp above 0, the implicit start and that timestamp are
+two anchors at the same position. The text then waits on the first row until that time, and this
+position belongs to a whole span of times. It is the only place where a position has more than one
+time.
+
 The current position $R(t)$ is the linear interpolation between the anchors and stays at the last
 anchor after the last timestamp. The *current row* is the visual row whose center is closest to
 $R(t)$; exactly between two rows it is the upper one, and rows without height are skipped. Rows, not
 lines, are used so that the text also moves on within a long wrapped paragraph. `position(at:)` and
-`time(at:)` (the inverse within the range of the anchors) are pure functions.
+`time(at:closestTo:)` (the inverse within the range of the anchors) are pure functions. For the
+first row with a wait (see above) the inverse returns the time of that span that is closest to a
+reference time given by the caller.
 
 #### Reading zone and steps (`ScrollStepper`, pure and unit-tested)
 
@@ -405,6 +459,10 @@ third, or is just being scrolled up.
   also before Start and while paused. Each frame it checks for the end of an interaction and asks the
   stepper whether a step is due. It writes `contentOffset` (directly, `animated: false`) only while a
   step is moving. The clock is injectable so tests can drive time deterministically.
+- The display link is created with `CADisplayLink(target:selector:)` (`UIScreen.displayLink` is
+  deprecated in iOS 27). It asks for up to 120 Hz while a step is moving and 60 Hz otherwise, via
+  `preferredFrameRateRange`. The Info.plist key `CADisableMinimumFrameDurationOnPhone` allows more
+  than 60 Hz on iPhone.
 - Elapsed time uses a monotonic clock (`ContinuousClock`), starts with the Start button and excludes
   paused time.
 
@@ -428,12 +486,17 @@ adjusting its in-memory timestamps:
   $R(e - \delta)$.
 - "Now" keeps its height on the screen while the text moves underneath. For this the session tracks a
   *virtual position* $V$:
-  - When an interaction begins, $V = R(e - \delta)$ if the schedule is active. If it is inactive (see
-    below), $V$ keeps its previous value.
+  - When an interaction begins, $V = R(e - \delta)$ if the schedule is active, and the schedule
+    time $e - \delta$ of that moment is remembered as the *held time*. If it is inactive (see below),
+    $V$ and the held time keep their previous values.
   - While the text is scrolled, every change of the offset is added to $V$.
   - At rest, at elapsed time $t^*$: if $V$ is within the range of the anchors, the schedule is active
-    with $\delta = t^* - \text{time}(V)$. Otherwise it is inactive: $\delta$ is not changed, no steps
-    start, and $V$ is kept, so that scrolling back later returns to exactly the right place.
+    with $\delta = t^* - \text{time}(V)$. On the first row with a wait, $\text{time}(V)$ is the time
+    of the wait closest to the held time: a tap or a scroll away and back during the wait continues
+    it where it was, and scrolling back to the top from further down does not repeat it. $V$ within
+    half a point of either end of the range counts as that end, since offsets are rounded to pixels.
+    Otherwise it is inactive: $\delta$ is not changed, no steps start, and $V$ is kept, so that
+    scrolling back later returns to exactly the right place.
 - The range is left when scrolling below the last timestamped line or above a line with timestamp 0.
 - So scrolling ahead moves upcoming timestamps earlier, scrolling back pushes them later, by exactly
   the text that was scrolled, and the intervals between upcoming timestamps stay the same. A small
@@ -514,7 +577,12 @@ comes before anything is built on top of it.
 - `RootView` with `NavigationSplitView`, `NotesListView`, row view, empty state, create/delete/
   confirmation, empty-note discard, basic plain-text editor (`TextEditor` acceptable for this step).
 - Unit tests: repository round-trip/delete/unreadable note, store ordering and flush, delete with a
-  pending save, title/preview derivation.
+  pending save, title/preview derivation, a blank note is not saved before its first edit.
+- Sync smoke test, about ten minutes and thrown away afterwards: with a development container and
+  sync turned on once, a note created on one device appears on a second one, and `HistoryObserver`
+  reports it through the `@ModelActor` repository. This needs the Apple Developer account access of
+  M5 already here, and shows problems of SwiftData with CloudKit before four milestones are built on
+  it. Without that access the test moves to the start of M5 and M1 is not blocked.
 
 **Done when:** notes can be created, edited, deleted and survive relaunch on iPhone, iPad and Mac.
 
@@ -524,7 +592,8 @@ comes before anything is built on top of it.
   then the `NSTextView` version for the Mac. Both are created with `usingTextLayoutManager: true`, so
   TextKit 2 does not depend on a default.
 - Implement `MarkdownStyler` for the editor subset and wire styling to changed lines.
-- Implement `LineIdentityReconciler` with all edit/join/split/undo/cut-paste rules and tests.
+- Implement `LineIdentityReconciler` with all edit/join/split/undo/cut-paste rules and tests. Edits
+  come from the text storage delegate; other line breaks are normalised to `\n` on input.
 - Guardrails: never reset text while editing, styling does not touch characters or undo history.
 
 **Done when:** editing feels the same as M1, line IDs are tracked correctly across edits, styling
@@ -549,14 +618,15 @@ and relaunch, and only the focused line offers the add button. Unit tests pass.
 - `PresenterController`: injectable clock, display link loop, running and cancelling steps,
   manual-scroll detection and rebase, `scrollsToTop` suppression, geometry-change handling, keeping
   the display awake.
-- `PresenterScreen` with rendered Markdown, elapsed clock, Start/Pause, text size and Done button;
+- `PresenterScreen` with rendered Markdown, elapsed clock, schedule shift, Start/Pause, text size and
+  Done button; the talk continues while the app is in the background;
   Present button in editor toolbar with the conflict check and alert; presenter rendering shares
   `MarkdownStyler`.
 
 **Done when:** the text stands still while the current row is above the lower third and then moves
 smoothly so that this row is one third down the screen, up to and including the last row; every
 timestamped line is visible at its time; manual scrolling ahead/behind shifts upcoming timing
-accordingly; status bar taps do not scroll to top, a note with conflicts cannot be presented, and
+accordingly and the top bar shows the shift; status bar taps do not scroll to top, a note with conflicts cannot be presented, and
 exit restores the original note/timestamps.
 
 ### M5 — iCloud sync
@@ -566,9 +636,11 @@ exit restores the original note/timestamps.
 - Initialise the CloudKit development schema, review it, and promote it to production before the
   first TestFlight or App Store build.
 - Handle external changes in `NotesStore` and the open editor as described under sync behaviour.
+- Sync status in the note list.
 
 **Done when:** creating, editing and deleting notes, including timestamps, on one device shows up on
-another; offline edits sync later; typing is never interrupted by an incoming change.
+another; offline edits sync later; typing is never interrupted by an incoming change; the sync
+status shows when a change from another device has arrived.
 
 ### M6 — Polish and QA
 
@@ -588,16 +660,18 @@ Automated (`TimedTalksTests`, Swift Testing; run via `xcodebuild test -scheme Ti
 - `LineGeometryTests`: a real text view with wrapped lines and mixed fonts reports correct row
   positions, also far below the visible area.
 - `LineIdentityReconcilerTests`: typing, split, Return at line start, join, multi-line
-  replace/paste/delete, cut and paste, undo restore.
+  replace/paste/delete, cut and paste, undo restore, pasted text with `\r\n`, U+2028 and U+2029.
 - `NotesStoreTests`: create/delete/order, debounce and flush, ordered writes, delete with a pending
-  save, reload after restart, external changes with and without unsaved local edits, remote delete.
+  save, reload after restart, external changes with and without unsaved local edits, remote delete,
+  own saves are not reported as external changes, a blank note is not saved.
 - `MarkdownStylerTests`: editor styling keeps source characters, code fence changes restyle following
   lines; presenter rendering hides markers, keeps line count, styles blocks.
 - `TimestampConflictsTests`: single typo too low or too high, duplicate, equally large sets
-  (`[2, 3, 1, 2]` keeps the first two), no conflicts.
+  (`[2, 3, 1, 2]` keeps the first two), no conflicts, message direction for too low and too high.
 - `PresentationTimelineTests`: exact anchor hits, linear in between, start and end hold, explicit
   timestamp 0, rejected conflicts, inversion round-trips, rebase cases (forward, backward, small
-  nudge) and gap preservation.
+  nudge) and gap preservation, a timestamp above 0 on the first line (wait on the first row, inverse
+  closest to the reference time).
 - `ScrollStepperTests`: stands still inside the zone, steps exactly at the lower third, lands at the
   upper third, last row reaches the upper third, long wrapped paragraph steps by row, dense text
   never falls behind, no overlapping steps, cancelled step, no step during the grace period after a
@@ -607,7 +681,9 @@ Automated (`TimedTalksTests`, Swift Testing; run via `xcodebuild test -scheme Ti
   as the formula says; scrolling below the last timestamped line and back, in one and in several
   scrolls, returns to the original position, likewise above a line with timestamp 0; no steps while
   inactive; $V$ survives a layout change; timestamp shifts are session-only; note snapshot unchanged
-  after exit.
+  after exit; a tap during the wait on the first row continues the wait, and scrolling back to the
+  top from further down does not repeat it; shift display: hidden below 30 s, rounding at 89 s and
+  90 s, sign for scrolling ahead and back, dash while inactive, hidden without timestamps.
 
 Manual QA checklist (iPhone, iPad and Mac):
 
@@ -616,13 +692,17 @@ Manual QA checklist (iPhone, iPad and Mac):
   remove; invalid input rejected; conflicts shown in red; keyboard does not hide the field.
 - Gutter chips move exactly with the text while scrolling fast, on iPhone, iPad and Mac.
 - Undo and redo after adding, changing and removing a timestamp, mixed with text edits.
-- Timestamps stay on the right lines when inserting above, splitting, joining, pasting and deleting.
+- Timestamps stay on the right lines when inserting above, splitting, joining, pasting and deleting,
+  and also after dictation, autocorrection, Writing Tools, drag and drop, and pasting text from
+  Word or Pages.
 - Sync between iPhone, iPad and Mac (real devices): create, edit, delete, offline edits, incoming
-  change while the note is open.
+  change while the note is open; the sync status follows; a new blank note does not appear on the
+  other devices.
 - Present is refused with an alert while conflicts exist and works once they are corrected.
 - Presenter (iPhone and iPad): Start/Pause, text size, screen stays awake, text stands still while
   reading, steps are smooth and end in the upper third, rotation keeps the schedule, manual scroll
-  forward/back then resume, top status-bar tap does not jump to top, Done exits without changing
+  forward/back then resume and the shift in the top bar matches, leaving the app and returning
+  continues the talk at the right place, top status-bar tap does not jump to top, Done exits without changing
   timestamps, re-entering starts from original values.
 - Mac: menu shortcuts, no Present button, gutter follows scrolling and window resizing, a talk
   written on the Mac can be presented on iPhone and iPad after syncing.
