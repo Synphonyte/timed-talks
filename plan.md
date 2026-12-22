@@ -1,10 +1,10 @@
 # TimedTalks — Implementation Plan
 
 TimedTalks is a Markdown notes app for iPhone, iPad and Mac. Notes are edited like in the iOS Notes
-app, each line can carry an optional timestamp in whole minutes, and a presenter mode auto-scrolls a
-note so that timestamped lines reach the upper third of the screen at their scheduled time. Presenter
-mode exists on iPhone and iPad only; the Mac app is for writing and timing talks, which reach the
-presenting device through iCloud.
+app, each line can carry an optional timestamp in whole minutes, and a presenter mode follows the
+talk: the text stands still while it is being read and scrolls on in short steps, timed by the
+timestamps. Presenter mode exists on iPhone and iPad only; the Mac app is for writing and timing
+talks, which reach the presenting device through iCloud.
 
 ## Goals
 
@@ -12,8 +12,9 @@ presenting device through iCloud.
   Mac.
 - Note bodies are plain Markdown.
 - A timestamp in whole minutes can be attached to any line from a gutter next to the line.
-- On iPhone and iPad, presenter mode scrolls a note in sync with elapsed time, interpolated smoothly
-  between timestamped lines, and adapts to manual scrolling without persisting those corrections.
+- On iPhone and iPad, presenter mode estimates from the timestamps which row is being spoken, keeps
+  the text still while that row is in the reading zone, and otherwise scrolls it smoothly to the
+  upper third. It adapts to manual scrolling without persisting those corrections.
 - Notes sync between the user's devices through iCloud.
 - SwiftUI, iOS 27+, macOS 27+ (native, no Catalyst), Swift 6, Swift Testing. The app stays in the
   existing `TimedTalks/` and `TimedTalksTests/` folders, which the Xcode project picks up
@@ -34,9 +35,10 @@ rich-text formatting toolbar, Markdown file export/import, Recently Deleted, wat
 | Timestamp unit | Whole minutes only, stored as `Int`; every number the user types means minutes | Keeps entry simple and unambiguous. No decimals and no `mm:ss`. |
 | Line identity | Every line has a stable `UUID` and its text and timestamp live in the note model; the text view's string mirrors the model | Timestamps must stay attached to a line while other lines are inserted, split, joined, or deleted. Stable IDs make that precise. |
 | Persistence | SwiftData with iCloud sync (private CloudKit database), behind a `NotesRepository` protocol; one record per note, its lines stored as one encoded value | SwiftData brings sync without a custom sync engine. Keeping the lines together avoids half-synced notes and line-order problems. The protocol keeps the editor and tests independent of SwiftData. |
-| Presenter scrolling | Reuse the same text view read-only; a `CADisplayLink` drives `contentOffset` | Per-frame control, exact line offsets after laying out the whole note, and easy detection of manual scrolling versus programmatic scrolling. |
-| Presenter interpolation | Monotone cubic Hermite (PCHIP) through timestamp anchors | Smooth, continuous velocity; passes through every anchor exactly and never overshoots or scrolls backwards. |
-| Manual scroll in presenter | Rebase the schedule by shifting the session's timestamps in memory | Matches the intended mental model: the scroll position the user leaves becomes "now", and the gaps to upcoming timestamps are preserved. The note itself is never modified. |
+| Presenter scrolling | The text stands still and moves in steps: when the estimated current row reaches the lower third, it is scrolled to the upper third in 0.8 s | Text in constant slow motion is hard to read. |
+| Presenter mechanics | Reuse the same text view read-only; a `CADisplayLink` drives `contentOffset` during a step | Exact row offsets after laying out the whole note, full control over a step (it can be interrupted at any moment), and easy detection of manual scrolling versus programmatic scrolling. |
+| Current row estimate | Linear interpolation between timestamped lines | The estimate is never shown directly, so a smooth curve would add complexity without a visible benefit. Linear is simple, never runs backwards, and every position belongs to exactly one time. |
+| Manual scroll in presenter | Rebase the schedule by shifting the session's timestamps in memory by as much as the text was moved | The place the user leaves becomes "now", and the gaps to upcoming timestamps are preserved. Small scrolls have small effects. The note itself is never modified. |
 
 ## Data model
 
@@ -155,14 +157,15 @@ TimedTalks/
     EditorCoordinator.swift       shared: edits to model, caret line, geometry reporting
     MarkdownTextView+iOS.swift    UITextView wrapper and delegate (editing and presenting)
     MarkdownTextView+macOS.swift  NSTextView in NSScrollView, wrapper and delegate (editing)
-    LineGeometry.swift            line ranges <-> content-space rects, focused line, target offsets
+    LineGeometry.swift            line ranges <-> content-space rects, focused line, visual rows
     GutterOverlay.swift           SwiftUI chips and add button positioned from reported geometry
     TimestampPopover.swift        add/edit/remove minutes
     MarkdownStyler.swift          line-based Markdown styling for editor and presenter
   Presenter/                      screen and controller are compiled for iOS only
     PresenterScreen.swift         full-screen view + top bar (elapsed time, Start/Pause, text size, Done)
     PresenterController.swift     clock, display link, scroll delegation, lifecycle
-    PresentationTimeline.swift    pure schedule math (anchors, PCHIP, evaluation, inversion, rebase)
+    PresentationTimeline.swift    pure schedule math (anchors, current position, inversion, rebase)
+    ScrollStepper.swift           pure step logic (reading zone, when to step, target, easing)
     PresenterSession.swift        snapshot of note + in-memory shifted timestamps
 TimedTalksTests/
   LineGeometryTests.swift
@@ -172,6 +175,7 @@ TimedTalksTests/
   NotesStoreTests.swift
   PresentationTimelineTests.swift
   PresenterSessionTests.swift
+  ScrollStepperTests.swift
   TalkTimestampTests.swift
   TimestampConflictsTests.swift
 ```
@@ -241,8 +245,8 @@ rules below apply to both platforms; `UITextView` names stand for their `NSTextV
 
 ### Line geometry (TextKit 2)
 
-- Each source line is one paragraph and so one `NSTextLayoutFragment`; its first line fragment is the
-  first visual row the presenter needs.
+- Each source line is one paragraph and so one `NSTextLayoutFragment`; its line fragments are the
+  visual rows the presenter needs.
 - Editor: the text view subclasses override the viewport layout callbacks that `UITextView` and
   `NSTextView` offer since iOS 27 / macOS 27 (always calling `super`):
   `textViewportLayoutControllerWillLayout` clears the list,
@@ -250,10 +254,10 @@ rules below apply to both platforms; `UITextView` names stand for their `NSTextV
   line, and `textViewportLayoutControllerDidLayout` reports them. Only visible lines are involved,
   and their positions are exact.
 - Presenter: before the first frame, and again after every change of width or text size, the whole
-  note is laid out (`ensureLayout(for: documentRange)`) and all line positions are read once from top
-  to bottom. Content height comes from the last fragment, not from an estimate. The text is read-only
-  and talk notes are short, so this is affordable. Anchors are never computed from estimated
-  positions.
+  note is laid out (`ensureLayout(for: documentRange)`) and the positions of all visual rows are read
+  once from top to bottom. Content height comes from the last fragment, not from an estimate. The
+  text is read-only and talk notes are short, so this is affordable. Anchors are never computed from
+  estimated positions.
 - Reading positions backwards from the end, or far from the visible area after an edit, is avoided:
   wrong fragment positions were [reported](https://developer.apple.com/forums/thread/756317) there.
 - Nothing may access the text view's `layoutManager` property, because that silently switches the
@@ -321,8 +325,9 @@ disabled, so the reason is always visible.
 
 - The presenter opens ready but stopped at `0:00`; the clock starts when the speaker taps Start, so
   it can be opened before the talk begins.
-- Pause freezes clock and scrolling; Resume continues from there. Scrolling while paused rebases
-  against the frozen time. Leaving and re-entering restarts.
+- Pause freezes the clock, so no new step starts; a step already moving is finished. Resume continues
+  from there. Scrolling while paused rebases against the frozen time. Leaving and re-entering
+  restarts.
 - Text size can be made larger or smaller at any time. The size is an app-wide setting, separate from
   the editor's text size.
 - The screen must not lock during a talk: `UIApplication.shared.isIdleTimerDisabled` is `true` while
@@ -340,44 +345,58 @@ disabled, so the reason is always visible.
 
 #### Schedule math (`PresentationTimeline`, pure and unit-tested)
 
-Let $H$ be the viewport height and $C$ the height of the text (all in points; insets accounted for).
-Empty space of $\tfrac{2}{3}H$ is added below the text so that even the last line can reach the upper
-third. The maximum content offset is therefore $M = \max(0, C - \tfrac{H}{3})$. For a timestamped
-line $\ell$ let $y_\ell$ be the content-space top and $r_\ell$ the height of its *first visual row*.
-A source line can be a long wrapped paragraph, and its beginning is what must be readable at the
-scheduled time. The anchor offset places the center of that row one third down the screen:
+All positions are in points in content space. The timeline answers one question: which row is being
+spoken at a given time?
 
-$$p_\ell = \operatorname{clamp}\!\left(y_\ell + \tfrac{r_\ell}{2} - \tfrac{H}{3},\; 0,\; M\right)$$
+Anchors are $(t_k, y_k)$ with $t_k = 60 \cdot \text{minutes}$ and $y_k$ the center of the *first
+visual row* of the timestamped line, in document order. The presenter only opens without conflicts,
+so times and positions strictly increase; building a timeline from conflicting timestamps fails
+instead of guessing an order. An implicit start anchor at time 0 is the first row of the note, unless
+a line has an explicit timestamp of 0, which then is the start.
 
-Only lines in the top third of the note are affected by the clamp; they are already visible at the
-start and stay at or above the one-third mark.
+The current position $R(t)$ is the linear interpolation between the anchors and stays at the last
+anchor after the last timestamp. The *current row* is the visual row closest to $R(t)$. Rows, not
+lines, are used so that the text also moves on within a long wrapped paragraph. `position(at:)` and
+`time(at:)` (the inverse within the range of the anchors) are pure functions.
 
-Anchors are $(t_k, p_k)$ with $t_k = 60 \cdot \text{minutes}_\ell$ in document order. The presenter
-only opens without conflicts, so times strictly increase and positions never decrease; building a
-timeline from conflicting timestamps fails instead of guessing an order. An implicit start anchor
-$(0, 0)$ represents the top of the note, unless a line has an explicit timestamp of 0, which then
-defines the start position.
+#### Reading zone and steps (`ScrollStepper`, pure and unit-tested)
 
-The base curve $Y_{\text{base}}(t)$ is monotone cubic Hermite (PCHIP) interpolation through the
-anchors, constant before the first and after the last anchor. The slope at the first and last anchor
-is set to 0, so scrolling eases in and out. The curve hits every anchor exactly, has continuous
-velocity, and never overshoots. `offset(at:)` and `invert(offset:near:)` are pure functions. Where
-the curve is flat, many times share one offset; `invert` then returns the time closest to `near`;
-presenter sessions evaluate the base curve with a cumulative time shift as described below.
+Let $H$ be the viewport height and $C$ the height of the text.
+
+- The text stands still as long as the center of the current row is above the lower third of the
+  screen, i.e. less than $\tfrac{2}{3}H$ below the top of the viewport.
+- As soon as it is at or below that mark, one step starts: the text scrolls until the center $y$ of
+  the current row is one third down the screen. The target offset is
+  $\operatorname{clamp}(y - \tfrac{H}{3},\; 0,\; M)$ with $M = \max(0, C - \tfrac{H}{3})$. For this,
+  empty space of $\tfrac{2}{3}H$ is added below the text, so that even the last row can reach the
+  upper third.
+- A step takes 0.8 s with ease-in-out, in real time and independent of the schedule. The duration is
+  one constant, to be tuned in M0.
+- No step starts while another one is moving. Afterwards the rule is simply checked again. The target
+  is always taken from the row that is current at that moment, so even very dense text cannot fall
+  behind.
+- At the start the text is at the top and the current row moves down from there, so the first step
+  comes later than the following ones. If an explicit timestamp of 0 is on a line further down, the
+  presenter opens with that line at the upper third (or at the top, if it is already above the lower
+  third there).
+- After the last timestamp the text stands still.
+
+A timestamped line is therefore not at a fixed height at its time. It is visible, above the lower
+third, or is just being scrolled up.
 
 #### Driving the scroll
 
-- Presenter starts at `offset(at: 0)` with elapsed time 0. A `CADisplayLink` on the main run loop in
-  `.common` mode evaluates `offset(at: elapsed)` each frame and sets `contentOffset` directly
-  (`animated: false`). The clock is injectable so tests can drive time deterministically.
+- A `CADisplayLink` on the main run loop in `.common` mode asks the stepper each frame and sets
+  `contentOffset` directly (`animated: false`), but only while a step is moving. The clock is
+  injectable so tests can drive time deterministically.
 - Elapsed time uses a monotonic clock (`ContinuousClock`), starts with the Start button and excludes
   paused time.
 
 #### Manual scrolling
 
-The user may scroll at any time; the display link stops writing offsets while the user interacts, the
-clock keeps running, and the system's deceleration runs untouched. An interaction is detected in two
-ways:
+The user may scroll at any time, also during a step, which is then cancelled. No step starts while
+the user interacts, the clock keeps running, and the system's deceleration runs untouched. An
+interaction is detected in two ways:
 
 - Touch and trackpad: `isTracking`, `isDragging` or `isDecelerating` is true. This also covers a
   finger that only rests on the screen without dragging.
@@ -388,22 +407,21 @@ ways:
 The display link checks each frame whether the interaction is over. The session then rebases by
 adjusting its in-memory timestamps:
 
-- The session keeps the note's anchors and a single cumulative time shift $\delta$ (initially 0).
-  A line's effective timestamp is $t_k + \delta$, so the presented offset at elapsed time $e$ is
-  $Y_{\text{base}}(e - \delta)$: shifting all timestamps by the same amount translates the base curve
-  in time without changing its shape.
-- At rest, capture the offset $y^*$ and elapsed time $t^*$. If $y^*$ lies in the curve's position
-  range, find $s$ with $Y_{\text{base}}(s) = y^*$ by inversion, choosing the $s$ closest to the
-  current schedule time $t^* - \delta$, and set $\delta = t^* - s$. The position the user left is now
-  exactly where the schedule is at "now", and every upcoming timestamped line keeps its interval
-  relative to that position: scrolling ahead moves upcoming timestamps earlier, scrolling back pushes
-  them later. This works in both directions, including back to the top.
-- Choosing the closest $s$ matters where the curve is flat, typically at the top: a small nudge that
-  ends at the same offset leaves the schedule unchanged instead of restarting the flat section.
-- Lines whose effective time is now in the past are simply behind the current position. If the user
-  scrolled below the last anchor's position ($y^* > p_{\text{last}}$), nothing is scheduled below, so
-  the view is held at $y^*$ until the next manual scroll; scrolling back into the curve's range
-  rebases normally.
+- The session keeps the note's anchors and a single cumulative time shift $\delta$ (initially 0). A
+  line's effective timestamp is $t_k + \delta$, so the current position at elapsed time $e$ is
+  $R(e - \delta)$.
+- "Now" keeps its height on the screen while the text moves underneath: if the current position was
+  $R_0$ when the interaction began and the offset changed by $\Delta$, the new current position is
+  $R_0 + \Delta$. With the elapsed time $t^*$ at rest, $\delta = t^* - \text{time}(R_0 + \Delta)$.
+- So scrolling ahead moves upcoming timestamps earlier, scrolling back pushes them later, by exactly
+  the text that was scrolled, and the intervals between upcoming timestamps stay the same. A small
+  nudge has a small effect, and no step follows immediately, because the current row is still where
+  it was on the screen.
+- Time spent touching the text does not count: holding a finger on it holds the schedule.
+- Scrolling back until the text is at the very top makes the first row current, so the talk starts
+  over (the elapsed clock keeps running).
+- If the new position is outside the range of the anchors, below the last timestamped line or
+  above a line with timestamp 0, nothing is scheduled there. The text then stands still until the user scrolls back into the range.
 
 The adjusted timestamps live only in the presenter session (base anchors plus the session shift);
 leaving presenter mode discards them and the stored note keeps the original timestamps. Re-entering
@@ -416,12 +434,13 @@ presenter mode starts again from the stored values with $\delta = 0$.
   would. The custom top bar's Done button and elapsed clock live above the text view and are not part
   of the scroll view.
 - Rotation, window or Split View resizing on iPad, Dynamic Type or presenter text size changes rewrap
-  the text, so an old offset no longer means the same line. They recompute the anchors and rebuild
-  the curve but keep $\delta$; the view then shows `offset(at:)` for the unchanged schedule time.
-  They never rebase. If the view is held below the last anchor, the topmost visible line is kept in
-  place instead.
-- Notes without any timestamps can still be presented; the view simply stays at the top with no
-  autoscroll.
+  the text, so an old offset no longer means the same line. They recompute rows and anchors but keep
+  $\delta$ and never rebase. The current row keeps its relative height on the screen, limited to the
+  range from upper to lower third unless the text is at the top; a step that was moving ends there
+  with the row at the upper third. If nothing is scheduled at the current position, the topmost
+  visible line is kept in place instead.
+- Notes without any timestamps can still be presented; the view simply stands still and is scrolled
+  by hand.
 - Exiting presenter returns to the editor with the note unchanged.
 
 ### Mac specifics
@@ -446,11 +465,13 @@ presenter mode starts again from the stored values with $\delta = 0$.
 ### M0 — Presenter spike
 
 - Raise the deployment target in the Xcode project and the README from iOS 18 to iOS 27.
-- Throwaway-quality presenter with a hard-coded note and timestamps: TextKit 2 text view, anchors,
-  curve, display link, manual scroll and rebase. No storage or editor.
-- Check on a real iPhone and iPad: smoothness at slow reading speed, exact line positions, rotation
-  and window resizing, a manual scroll during playback by touch, trackpad and mouse wheel.
-- Check TextKit 2 with a long note and mixed fonts: every line's position computed up front matches
+- Throwaway-quality presenter with a hard-coded note and timestamps: TextKit 2 text view, current row
+  estimate, steps, manual scroll and rebase. No storage or editor.
+- Check on a real iPhone and iPad: readability while actually speaking, smoothness and duration of a
+  step, size of the reading zone (also in landscape on iPhone, where only a few rows fit), exact line
+  positions, rotation and window resizing, a manual scroll during playback by touch, trackpad and
+  mouse wheel.
+- Check TextKit 2 with a long note and mixed fonts: every row's position computed up front matches
   its position once it is on screen (within 1 pt), content height and offset do not jump while
   scrolling, both also after rotation and text size changes. Include the first line and a blank last
   line.
@@ -496,21 +517,21 @@ and relaunch, and only the focused line offers the add button. Unit tests pass.
 
 ### M4 — Presenter mode
 
-- `PresentationTimeline` (anchors, PCHIP, `offset(at:)`, `invert(offset:near:)`, rebase) with tests
-  covering anchors, uniform spacing, irregular spacing, clamping, rejected conflicts, flat sections,
-  geometry changes, rebase forward/backward/past end and preservation of gaps.
+- `PresentationTimeline` (anchors, `position(at:)`, `time(at:)`, rebase) and `ScrollStepper` (reading
+  zone, step target, easing) with tests.
 - `PresenterSession` with session-only timestamp shifts; test that exiting leaves the note unchanged.
-- `PresenterController`: injectable clock, display link loop, manual-scroll detection and rebase,
-  `scrollsToTop` suppression, geometry-change handling, keeping the display awake.
+- `PresenterController`: injectable clock, display link loop, running and cancelling steps,
+  manual-scroll detection and rebase, `scrollsToTop` suppression, geometry-change handling, keeping
+  the display awake.
 - `PresenterScreen` with rendered Markdown, elapsed clock, Start/Pause, text size and Done button;
   Present button in editor toolbar with the conflict check and alert; presenter rendering shares
   `MarkdownStyler`.
 
-**Done when:** presenter mode places the first row of each timestamped line one third down the screen
-at its time (lines in the top third of the note may sit higher), including the last line, with smooth
-interpolation, manual scrolling ahead/behind adjusts upcoming timing smoothly, status bar taps do not
-scroll to top, a note with conflicts cannot be presented, and exit restores the original
-note/timestamps.
+**Done when:** the text stands still while the current row is above the lower third and then moves
+smoothly so that this row is one third down the screen, up to and including the last row; every
+timestamped line is visible at its time; manual scrolling ahead/behind shifts upcoming timing
+accordingly; status bar taps do not scroll to top, a note with conflicts cannot be presented, and
+exit restores the original note/timestamps.
 
 ### M5 — iCloud sync
 
@@ -548,10 +569,13 @@ Automated (`TimedTalksTests`, Swift Testing; run via `xcodebuild test -scheme Ti
   lines; presenter rendering hides markers, keeps line count, styles blocks.
 - `TimestampConflictsTests`: single typo too low or too high, duplicate, first line wins, no
   conflicts.
-- `PresentationTimelineTests`: exact anchor hits, monotone PCHIP values, last line reaches one third,
-  start/end hold, rejected conflicts, inversion round-trips and flat sections, rebase cases (forward,
-  backward, to top, past end), geometry change keeps the schedule time, and gap preservation.
-- `NotesRepositoryTests`: round trip, update instead of duplicate, delete, unreadable note is kept.
+- `PresentationTimelineTests`: exact anchor hits, linear in between, start and end hold, explicit
+  timestamp 0, rejected conflicts, inversion round-trips, rebase cases (forward, backward, to top,
+  past end, small nudge) and gap preservation.
+- `ScrollStepperTests`: stands still inside the zone, steps exactly at the lower third, lands at the
+  upper third, last row reaches the upper third, long wrapped paragraph steps by row, dense text
+  never falls behind, no overlapping steps, cancelled step, no step right after a manual scroll,
+  geometry change keeps the schedule time.
 - `PresenterSessionTests`: a note with conflicts is refused; timestamp shifts are session-only; note
   snapshot unchanged after exit.
 
@@ -564,19 +588,21 @@ Manual QA checklist (iPhone, iPad and Mac):
 - Sync between iPhone, iPad and Mac (real devices): create, edit, delete, offline edits, incoming
   change while the note is open.
 - Present is refused with an alert while conflicts exist and works once they are corrected.
-- Presenter (iPhone and iPad): Start/Pause, text size, screen stays awake, smooth motion between
-  lines, correct arrival in the upper third, rotation keeps the schedule, manual scroll forward/back
-  then resume, top status-bar tap does not jump to top, Done exits without changing timestamps,
-  re-entering starts from original values.
+- Presenter (iPhone and iPad): Start/Pause, text size, screen stays awake, text stands still while
+  reading, steps are smooth and end in the upper third, rotation keeps the schedule, manual scroll
+  forward/back then resume, top status-bar tap does not jump to top, Done exits without changing
+  timestamps, re-entering starts from original values.
 - Mac: menu shortcuts, no Present button, gutter follows scrolling and window resizing, a talk
   written on the Mac can be presented on iPhone and iPad after syncing.
 
 ## Open questions
 
-1. **Unfocused timestamps:** default shows chips on all timestamped lines (dimmed). Should they only
+1. **Marking the current row:** the position on the screen no longer shows whether the speaker is on
+   time. Default shows no marker. A subtle marker at the estimated current row would show it.
+2. **Unfocused timestamps:** default shows chips on all timestamped lines (dimmed). Should they only
    appear for the focused line as literally specified? Easy to flip in `GutterOverlay` filtering.
-2. **Text after the last timestamp:** default holds at the last timestamped line, so longer text
+3. **Text after the last timestamp:** default holds at the last timestamped line, so longer text
    below it needs manual scrolling. Hint in the editor to add a timestamp near the end instead?
-3. **Markdown rendering:** line-based subset renderer without dependencies (default) vs adding
+4. **Markdown rendering:** line-based subset renderer without dependencies (default) vs adding
    `swift-markdown` for full CommonMark in presenter mode.
-4. **Delete UX:** confirmation dialog immediately (default) vs a Recently Deleted folder later.
+5. **Delete UX:** confirmation dialog immediately (default) vs a Recently Deleted folder later.
