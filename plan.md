@@ -181,7 +181,9 @@ TimedTalks/
     MarkdownTextView+iOS.swift    UITextView wrapper and delegate (editing and presenting)
     MarkdownTextView+macOS.swift  NSTextView in NSScrollView, wrapper and delegate (editing)
     LineGeometry.swift            line ranges <-> content-space rects, focused line, visual rows
+    GutterItem.swift              pure: which lines have a gutter item, and how much space it gets
     GutterView.swift              SwiftUI chips and add button, hosted inside the scrolling content
+    TimestampDraft.swift          pure: what is typed in the popover, steps, messages
     TimestampPopover.swift        add/edit/remove minutes
     MarkdownSyntax.swift          pure parser: block, inline styles and code fence of one line
     MarkdownStyler.swift          line-based Markdown styling for editor and presenter
@@ -194,6 +196,7 @@ TimedTalks/
     PresenterSession.swift        snapshot of note + in-memory shifted timestamps
 TimedTalksTests/
   EditorTextViewTests.swift
+  GutterItemTests.swift
   LineGeometryTests.swift
   LineIdentityReconcilerTests.swift
   MarkdownStylerTests.swift
@@ -205,6 +208,7 @@ TimedTalksTests/
   ScrollStepperTests.swift
   TalkTimestampTests.swift
   TimestampConflictsTests.swift
+  TimestampDraftTests.swift
 ```
 
 M0 also added files that are not listed above. `Spike/`, `PositionCheck.swift` and its tests are thrown
@@ -287,8 +291,9 @@ rules below apply to both platforms; `UITextView` names stand for their `NSTextV
     duplicate them.
   - Undo and redo lead back to a text that was there before, so the reconciler keeps the line changes
     of the last edits and takes IDs and timestamps from there. One undo may revert several edits,
-    since the system groups them; it goes back as many as it takes to get to the same text. The
-    timestamp changes of M3 have to be added to these steps.
+    since the system groups them; it goes back as many as it takes to get to the same text.
+    Changes of a timestamp are steps of their own in the same list, since otherwise undoing an edit
+    would also bring back an old timestamp.
   - Only if the reported range does not match the text (a safety net that should not occur) a diff
     reconciliation pairs old and new lines in order and applies the same rules best-effort.
 - `MarkdownStyler` styles the source while editing: headings, emphasis, inline code, fenced code
@@ -342,7 +347,8 @@ rules below apply to both platforms; `UITextView` names stand for their `NSTextV
   line is remembered until the popover closes and focus then returns to the text view. Timestamp
   chips can always be tapped, also when the keyboard is closed.
 - Gutter content:
-  - Focused line, no timestamp: add button (clock/plus icon, ≥ 44×44 pt hit area).
+  - Focused line, no timestamp: add button (plus icon). Every item can be tapped in an area
+    44 pt high; items of lines closer together share the space between them.
   - Focused line, has timestamp: timestamp chip showing e.g. `5 min`, tap opens the popover.
   - Non-focused timestamped lines: their timestamp chip in a secondary style (tap focuses that line
     and opens the popover). *Default choice so the speaker can see the timing while writing; see open
@@ -350,23 +356,27 @@ rules below apply to both platforms; `UITextView` names stand for their `NSTextV
   - Conflicting timestamps (see below): red chip with a warning icon, on any line, focused or not.
     The icon and the accessibility label make the conflict recognisable without colour.
 - The popover, anchored to the chip or add button (`.presentationCompactAdaptation(.popover)` so it
-  stays a popover on iPhone; falls back to a small sheet if the keyboard makes a popover impractical
-  on small screens):
+  stays a popover on iPhone; a sheet on iPhone in landscape, where the keyboard leaves no room for a
+  popover). While it is open, the caret is on its line. Closing it returns to the text, also when the
+  keyboard was closed before:
   - Minutes text field with a number pad (hardware keyboards: anything but digits is rejected; Return
     saves, Esc cancels), whole minutes only; an existing value is selected for direct typing. When
     adding, the field starts empty: prefilling the previous line's value would create a duplicate if
     saved unchanged.
   - ±1 minute steppers next to the field, never below 0. From an empty field they start at the
-    nearest timestamp above, otherwise at 0.
-  - Save/Add button disabled while the value is not a whole number ≥ 0; inline validation message.
+    nearest timestamp above, otherwise at 0, so the first tap on plus gives one minute more than that.
+  - Save/Add button disabled while the value is not a whole number from 0 to 999; inline validation
+    message. A value that would be a conflict can be saved, but the popover already says so while it
+    is typed.
   - "Remove timestamp" destructive button when editing an existing timestamp.
   - Accessibility labels with the line number and value; chips remain reachable with Dynamic Type
-    (cap the gutter font scaling).
+    (cap the gutter font scaling). VoiceOver treats a text view as one element, so the gutter items
+    are also offered as its custom actions.
 - Timestamp display/parsing lives in `TalkTimestamp` with unit tests: whole numbers only (including
   the locale's digits), rejects negative, decimal, `mm:ss`, out-of-range and empty input.
 - Adding, changing and removing a timestamp are registered with the text view's undo manager, in the
   same order as text edits, so an accidental removal can be undone directly. The undo entry refers to
-  the line by its index, which is correct again once all later edits have been undone.
+  the line by its ID, which the reconciler restores when later edits are undone.
 - Timestamps must strictly increase down the note. Conflicts never block typing or saving, but they
   block presenting until they are corrected (see Presenter mode). The largest set of timestamps that
   strictly increases in document order counts as correct (if several sets are equally large, the one
@@ -708,10 +718,13 @@ Automated (`TimedTalksTests`, Swift Testing; run via `xcodebuild test -scheme Ti
   external changes and remote deletes are added in M5 together with that behaviour; until then
   `NotesRepositoryTests` covers which changes the repository reports.
 - `EditorTextViewTests`: a real text view in a window on iOS and macOS uses TextKit 2, and edits, other
-  line breaks, undo and redo reach the note with the right timestamps; a new note gets the focus; on
+  line breaks, undo and redo reach the note with the right timestamps; timestamps are
+  undone in order with the text; only the focused line offers the add button; a new note gets the focus; on
   iOS the caret stays visible when the view gets smaller; on the Mac the text fills the scroll view.
 - `MarkdownStylerTests`: editor styling keeps source characters, code fence changes restyle following
   lines; presenter rendering hides markers, keeps line count, styles blocks.
+- `TimestampDraftTests`: digits only, steps from an empty field, limits, messages.
+- `GutterItemTests`: which lines have an item, position at the first row, no overlap, labels.
 - `TimestampConflictsTests`: single typo too low or too high, duplicate, equally large sets
   (`[2, 3, 1, 2]` keeps the first two), no conflicts, message direction for too low and too high.
 - `PresentationTimelineTests`: exact anchor hits, linear in between, start and end hold, explicit

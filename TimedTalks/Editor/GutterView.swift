@@ -49,6 +49,8 @@ struct GutterItemView: View {
         .padding(.vertical, 1)
         .foregroundStyle(chipColor)
         .background(chipColor.opacity(0.14), in: .rect(cornerRadius: 5))
+        // Keeps wide chips away from the edge of the window.
+        .padding(.horizontal, 3)
     }
 
     private var chipColor: Color {
