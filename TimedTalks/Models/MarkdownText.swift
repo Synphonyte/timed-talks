@@ -22,6 +22,11 @@ extension String {
         }
         return lines + [String(line)]
     }
+
+    /// Whether both consist of the same code units, unlike `==`.
+    func hasSameCharacters(as other: String) -> Bool {
+        utf8.elementsEqual(other.utf8)
+    }
 }
 
 /// Removes Markdown markers for the title and preview in the note list.

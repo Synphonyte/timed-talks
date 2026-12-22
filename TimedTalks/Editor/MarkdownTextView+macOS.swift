@@ -1,0 +1,108 @@
+#if os(macOS)
+import AppKit
+import SwiftUI
+
+/// Edits the Markdown source of one note. Give it a new identity to show another note.
+struct MarkdownTextView: NSViewRepresentable {
+    let model: NoteEditorModel
+    /// Whether the note can be typed into at once.
+    let startsFocused: Bool
+
+    func makeCoordinator() -> EditorCoordinator { EditorCoordinator(model: model) }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let textView = EditorTextView(usingTextLayoutManager: true)
+        textView.startsFocused = startsFocused
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.autoresizingMask = .width
+        textView.minSize = .zero
+        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
+        textView.textContainer?.widthTracksTextView = true
+        textView.textContainerInset = NSSize(width: 12, height: 12)
+        // Pasted text loses its formatting. The Markdown styling is not affected.
+        textView.isRichText = false
+        textView.usesFontPanel = false
+        textView.allowsUndo = true
+        textView.usesFindBar = true
+        textView.isIncrementalSearchingEnabled = true
+        textView.allowedWritingToolsResultOptions = .plainText
+        context.coordinator.attach(textView)
+        textView.delegate = context.coordinator
+
+        let scrollView = NSScrollView()
+        scrollView.hasVerticalScroller = true
+        scrollView.documentView = textView
+        return scrollView
+    }
+
+    /// The text belongs to the text view while it is edited, so nothing is ever assigned here.
+    func updateNSView(_ scrollView: NSScrollView, context: Context) {}
+}
+
+final class EditorTextView: NSTextView {
+    weak var coordinator: EditorCoordinator?
+    var startsFocused = false
+
+    private var visibleFragments: [NSTextLayoutFragment] = []
+    /// Used instead of the window's, which would keep the steps of a note that was closed.
+    fileprivate let ownUndoManager = UndoManager()
+
+    // MARK: - For the coordinator
+
+    /// Only a text view without a text system has none.
+    var storage: NSTextStorage { textStorage! }
+    var isComposing: Bool { hasMarkedText() }
+    var containerTop: CGFloat { textContainerOrigin.y }
+
+    var selection: NSRange {
+        get { selectedRange() }
+        set { if newValue != selectedRange() { setSelectedRange(newValue) } }
+    }
+
+    /// Like typing, so that it can be undone.
+    func replaceAsUser(_ range: NSRange, with text: String) {
+        insertText(text, replacementRange: range)
+    }
+
+    // MARK: - Layout
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil, startsFocused else { return }
+        startsFocused = false
+        // SwiftUI sets the focus itself while it adds the view.
+        Task { window?.makeFirstResponder(self) }
+    }
+
+    override func textViewportLayoutControllerWillLayout(
+        _ textViewportLayoutController: NSTextViewportLayoutController
+    ) {
+        super.textViewportLayoutControllerWillLayout(textViewportLayoutController)
+        visibleFragments = []
+    }
+
+    override func textViewportLayoutController(
+        _ textViewportLayoutController: NSTextViewportLayoutController,
+        configureRenderingSurfaceFor textLayoutFragment: NSTextLayoutFragment
+    ) {
+        super.textViewportLayoutController(
+            textViewportLayoutController, configureRenderingSurfaceFor: textLayoutFragment)
+        visibleFragments.append(textLayoutFragment)
+    }
+
+    override func textViewportLayoutControllerDidLayout(
+        _ textViewportLayoutController: NSTextViewportLayoutController
+    ) {
+        super.textViewportLayoutControllerDidLayout(textViewportLayoutController)
+        coordinator?.viewportDidLayout(visibleFragments)
+    }
+}
+
+extension EditorCoordinator: NSTextViewDelegate {
+    func textDidChange(_ notification: Notification) { textDidChange() }
+    func textViewDidChangeSelection(_ notification: Notification) { selectionDidChange() }
+    func textViewWritingToolsDidEnd(_ textView: NSTextView) { writingToolsDidEnd() }
+    func undoManager(for view: NSTextView) -> UndoManager? { (view as? EditorTextView)?.ownUndoManager }
+}
+#endif

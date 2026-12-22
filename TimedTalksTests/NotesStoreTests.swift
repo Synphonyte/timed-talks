@@ -239,6 +239,10 @@ struct NotesStoreTests {
 
 private extension NotesStore {
     var titles: [String] { notes.compactMap { note(id: $0.id)?.title } }
+
+    func replaceText(of id: Note.ID, with text: String) {
+        edit(id) { $0.replaceText(with: text) }
+    }
 }
 
 /// Keeps notes in memory and logs what is written.

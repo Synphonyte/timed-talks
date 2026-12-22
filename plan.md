@@ -175,6 +175,7 @@ TimedTalks/
   Editor/
     NoteEditorScreen.swift        SwiftUI host: toolbar, editor, timestamp popover
     NoteEditorModel.swift         working copy of a note, timestamp edits, line reconciliation
+    TextEdit.swift                pure description of one edit, line break normalisation
     LineIdentityReconciler.swift  pure text-change -> line ID/timestamp remapping
     EditorCoordinator.swift       shared: edits to model, caret line, geometry reporting
     MarkdownTextView+iOS.swift    UITextView wrapper and delegate (editing and presenting)
@@ -182,7 +183,9 @@ TimedTalks/
     LineGeometry.swift            line ranges <-> content-space rects, focused line, visual rows
     GutterView.swift              SwiftUI chips and add button, hosted inside the scrolling content
     TimestampPopover.swift        add/edit/remove minutes
+    MarkdownSyntax.swift          pure parser: block, inline styles and code fence of one line
     MarkdownStyler.swift          line-based Markdown styling for editor and presenter
+    EditorStyle.swift             fonts and colours of the editor
   Presenter/                      screen and controller inside #if os(iOS)
     PresenterScreen.swift         full-screen view + top bar (elapsed time, shift, Start/Pause, text size, Done)
     PresenterController.swift     clock, display link, scroll delegation, lifecycle
@@ -190,6 +193,7 @@ TimedTalks/
     ScrollStepper.swift           pure step logic (reading zone, when to step, target, easing)
     PresenterSession.swift        snapshot of note + in-memory shifted timestamps
 TimedTalksTests/
+  EditorTextViewTests.swift
   LineGeometryTests.swift
   LineIdentityReconcilerTests.swift
   MarkdownStylerTests.swift
@@ -275,12 +279,18 @@ rules below apply to both platforms; `UITextView` names stand for their `NSTextV
   - A line that was already blank does not count as removed text: joining it with a line that has no
     timestamp hands its timestamp over.
   - If no text survives, the first resulting line keeps the first line's ID and timestamp.
-  - Dropped timestamps are cached by text and neighbour in a small "recently removed" list, so an
-    undo that restores a deleted line restores its timestamp. Cutting whole lines and pasting them
-    elsewhere in the same note restores them from the same list; copying does not duplicate them.
-  - Undo and redo arrive as ordinary edits with an exact range. Only if the reported range does not
-    match the text (a safety net that should not occur) a diff reconciliation pairs old and new
-    lines in order and applies the same rules best-effort.
+  - Text that is replaced by almost the same text also survives: within one edit across several lines
+    (Writing Tools, "Replace All"), a line with a timestamp is recognised by its text, or by having
+    more than half of its words in common with a new line at the same place.
+  - Dropped timestamps are cached by text and neighbour in a small "recently removed" list. Cutting
+    whole lines and pasting them elsewhere in the same note restores them from it; copying does not
+    duplicate them.
+  - Undo and redo lead back to a text that was there before, so the reconciler keeps the line changes
+    of the last edits and takes IDs and timestamps from there. One undo may revert several edits,
+    since the system groups them; it goes back as many as it takes to get to the same text. The
+    timestamp changes of M3 have to be added to these steps.
+  - Only if the reported range does not match the text (a safety net that should not occur) a diff
+    reconciliation pairs old and new lines in order and applies the same rules best-effort.
 - `MarkdownStyler` styles the source while editing: headings, emphasis, inline code, fenced code
   blocks, list markers, block quotes and rules get typographic styling; syntax markers remain visible
   but muted. Styling starts at the changed line and continues downwards only until a line's block
@@ -697,6 +707,8 @@ Automated (`TimedTalksTests`, Swift Testing; run via `xcodebuild test -scheme Ti
   own saves are not reported as external changes, a blank note is not saved. The cases with
   external changes and remote deletes are added in M5 together with that behaviour; until then
   `NotesRepositoryTests` covers which changes the repository reports.
+- `EditorTextViewTests`: a real text view on iOS and macOS uses TextKit 2, and edits, other line
+  breaks, undo and redo reach the note with the right timestamps.
 - `MarkdownStylerTests`: editor styling keeps source characters, code fence changes restyle following
   lines; presenter rendering hides markers, keeps line count, styles blocks.
 - `TimestampConflictsTests`: single typo too low or too high, duplicate, equally large sets

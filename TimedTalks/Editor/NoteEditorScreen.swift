@@ -1,25 +1,25 @@
 import SwiftUI
 
-/// A plain text editor. Replaced by the Markdown editor in M2.
 struct NoteEditorScreen: View {
     let store: NotesStore
     let noteID: Note.ID
 
-    @FocusState private var isFocused: Bool
+    @State private var model: NoteEditorModel
+
+    init(store: NotesStore, noteID: Note.ID) {
+        self.store = store
+        self.noteID = noteID
+        _model = State(initialValue: NoteEditorModel(store: store, noteID: noteID))
+    }
 
     var body: some View {
-        TextEditor(text: Binding { @MainActor in
-            store.note(id: noteID)?.markdown ?? ""
-        } set: { @MainActor text in
-            store.replaceText(of: noteID, with: text)
-        })
-        .font(.body)
-        .focused($isFocused)
-        .navigationTitle(store.note(id: noteID)?.title ?? "")
-        #if os(iOS)
-        .navigationBarTitleDisplayMode(.inline)
-        #endif
-        .onAppear { isFocused = store.newNoteID == noteID }
-        .onDisappear { Task { await store.flush() } }
+        MarkdownTextView(model: model, startsFocused: store.newNoteID == noteID)
+            #if os(iOS)
+            // The text scrolls below the bars; the text view keeps the space for them free.
+            .ignoresSafeArea(.container, edges: .vertical)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .navigationTitle(store.note(id: noteID)?.title ?? "")
+            .onDisappear { Task { await store.flush() } }
     }
 }

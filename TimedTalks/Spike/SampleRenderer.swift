@@ -1,7 +1,7 @@
 #if os(iOS)
 import UIKit
 
-/// M0 only: just enough Markdown for mixed fonts. Replaced by `MarkdownStyler` in M2.
+/// M0 only: just enough Markdown for mixed fonts. Replaced by a renderer based on `MarkdownLine` in M4.
 ///
 /// Hides markup but keeps one paragraph per source line.
 enum SampleRenderer {

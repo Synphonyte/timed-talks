@@ -94,10 +94,6 @@ final class NotesStore {
         notes.insert(.readable(note), at: 0)
     }
 
-    func replaceText(of id: Note.ID, with text: String) {
-        edit(id) { $0.replaceText(with: text) }
-    }
-
     /// All changes of a note go through here.
     func edit(_ id: Note.ID, _ change: (inout Note) -> Void) {
         guard let old = note(id: id) else { return }

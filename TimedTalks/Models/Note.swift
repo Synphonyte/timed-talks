@@ -20,24 +20,17 @@ struct Note: Identifiable, Codable, Hashable, Sendable {
     /// Without text and timestamps.
     var isBlank: Bool { lines.allSatisfy { $0.text.isEmpty && $0.timestamp == nil } }
 
-    /// Replaces the whole text. Lines keep their ID and timestamp if they are unchanged at the
-    /// beginning or the end of the note; the changed lines in between are paired in order.
+    /// Replaces the whole text. Lines keep their ID and timestamp if their text is unchanged; the
+    /// changed lines in between are paired in order.
     ///
-    /// Good enough for the plain editor of M1; replaced by `LineIdentityReconciler` in M2.
+    /// Only for changes from outside of the editor, which knows exactly what was edited.
     mutating func replaceText(with text: String) {
-        let texts = text.sourceLines
-        let common = min(lines.count, texts.count)
-        var head = 0
-        while head < common, lines[head].text == texts[head] { head += 1 }
-        var tail = 0
-        while tail < common - head, lines[lines.count - 1 - tail].text == texts[texts.count - 1 - tail] { tail += 1 }
+        lines = LineIdentityReconciler.lines(lines, updatedTo: text.sourceLines)
+    }
 
-        let old = lines[head..<(lines.count - tail)]
-        var changed = texts[head..<(texts.count - tail)].map { NoteLine(text: $0) }
-        for (index, line) in zip(changed.indices, old) {
-            changed[index] = NoteLine(id: line.id, text: changed[index].text, timestamp: line.timestamp)
-        }
-        lines.replaceSubrange(old.indices, with: changed)
+    mutating func updateLines(_ update: (inout [NoteLine]) -> Void) {
+        update(&lines)
+        precondition(!lines.isEmpty, "A note always has a line")
     }
 }
 
@@ -50,6 +43,12 @@ struct NoteLine: Identifiable, Codable, Hashable, Sendable {
         self.id = id
         self.text = text
         self.timestamp = timestamp
+    }
+
+    /// Text is compared by its characters as stored: `String` treats different ways to write "é" as
+    /// equal, but they differ in length, and positions in the editor depend on that.
+    static func == (left: NoteLine, right: NoteLine) -> Bool {
+        left.id == right.id && left.timestamp == right.timestamp && left.text.hasSameCharacters(as: right.text)
     }
 
     /// The first part keeps ID and timestamp.

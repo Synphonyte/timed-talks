@@ -331,7 +331,7 @@ final class PresenterController: NSObject, UITextViewDelegate {
         else { return }
         for fragment in fragments {
             check.compare(LineGeometry.rows(
-                of: fragment, manager: manager, textView: textView, lineStarts: lineStarts))
+                of: fragment, manager: manager, containerTop: textView.textContainerInset.top, lineStarts: lineStarts))
         }
         check.heightDifference = textView.contentSize.height - viewport.contentHeight
         if check != positionCheck { positionCheck = check }
