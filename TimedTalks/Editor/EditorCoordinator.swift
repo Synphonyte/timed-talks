@@ -102,7 +102,9 @@ final class EditorCoordinator: NSObject {
 
         isFinishing = true
         defer { isFinishing = false }
-        // An edit during undo or redo would destroy the steps that are left. The next edit does it.
+        // An edit now would destroy the steps left to redo, and undoing it would only bring it back.
+        // Undo reverts an edit together with its replacements, so there is normally nothing to do.
+        // Should it ever stop in between, the range stays unchecked and the next edit replaces them.
         if lastOrigin == .edit { normalizeLineBreaks(in: textView) }
         if let range = unstyledRange.take() {
             styler.style(textView.storage, edited: range)
@@ -124,12 +126,11 @@ final class EditorCoordinator: NSObject {
         textView.selection = selection
     }
 
-    /// Otherwise the caret in a blank line below a heading would be as high as the heading.
+    /// Text views derive these from the text before the caret, which may be a line of another kind.
+    /// They determine the height of the caret in a blank line and the look of text being composed.
     private func updateTypingAttributes() {
-        guard let textView, !textView.isComposing,
-              let attributes = styler.attributesOfBlankLine(at: textView.selection.location, in: textView.storage)
-        else { return }
-        textView.typingAttributes = attributes
+        guard let textView, !textView.isComposing else { return }
+        textView.typingAttributes = styler.typingAttributes(at: textView.selection.location, in: textView.storage)
     }
 }
 

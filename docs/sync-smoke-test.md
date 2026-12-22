@@ -34,7 +34,8 @@ its development environment, which can be reset.
 5. On the first device press **Edit Latest Note**. The second device should say "Changed on another
    device: Test at … (edited)".
 6. On the first device press **Delete Latest Note**. The second device should say "Deleted on another
-   device: Test at … (edited)". Wait for step 5 to arrive first, or the two may be merged into one.
+   device: Test at … (edited)". Wait for step 5 to arrive first, or the two may be merged into one, and the
+   title is then shown without "(edited)".
 7. Repeat steps 3 to 6 in the other direction.
 8. On both devices note the number next to **Sync notifications received**, and whether the log has
    "Import finished" and "Export finished" lines.

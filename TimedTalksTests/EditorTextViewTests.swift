@@ -4,8 +4,10 @@ import Testing
 @testable import TimedTalks
 #if os(macOS)
 import AppKit
+private typealias PlatformWindow = NSWindow
 #else
 import UIKit
+private typealias PlatformWindow = UIWindow
 #endif
 
 /// Edits a real text view, as the user does.
@@ -17,10 +19,10 @@ struct EditorTextViewTests {
         NoteLine(text: "Bye", timestamp: TalkTimestamp(minutes: 5)),
     ])
 
-    private func makeEditor() async -> Editor {
+    private func makeEditor(startsFocused: Bool = false) async -> Editor {
         let store = NotesStore(saveDelay: .seconds(3600)) { [note] in SingleNoteRepository(note: note) }
         await store.load()
-        return Editor(store: store, noteID: note.id)
+        return Editor(store: store, noteID: note.id, startsFocused: startsFocused)
     }
 
     @Test func theTextViewUsesTextKit2() async {
@@ -44,6 +46,72 @@ struct EditorTextViewTests {
         #expect(editor.note.lines.map(\.text) == ["# Intro", "Hea", "b", "c", "llo", "Bye"])
         #expect(editor.note.lines.map(\.timestamp?.minutes) == [1, nil, nil, nil, nil, 5])
     }
+
+    /// Pasting and the replacement of its line breaks are one step, for each kind of line break.
+    @Test(arguments: ["a\r\nb", "a\u{2028}b", "a\u{2029}b", "a\rb", "a\u{85}b", "\r\n", "a\r\n\r\nb\u{2028}"])
+    func undoRemovesAPasteWithItsLineBreaks(pasted: String) async throws {
+        let editor = await makeEditor()
+        let undoManager = try #require(editor.textView.undoManager)
+        editor.replace(10..<10, with: pasted)
+        let after = editor.note.lines
+        #expect(after.map(\.text).joined(separator: "\n") == "# Intro\nHe" + pasted.sourceLines.joined(separator: "\n") + "llo\nBye")
+        for _ in 0..<2 {
+            undoManager.undo()
+            #expect(editor.textView.storage.string == note.markdown)
+            #expect(editor.note.lines == note.lines)
+            undoManager.redo()
+            #expect(editor.textView.storage.string == after.map(\.text).joined(separator: "\n"))
+            #expect(editor.note.lines == after)
+        }
+    }
+
+    @Test func typedTextLooksLikeItsLine() async {
+        let editor = await makeEditor()
+        editor.textView.selection = NSRange(location: 3, length: 0)
+        editor.coordinator.selectionDidChange()
+        #expect(editor.typingFontSize == editor.fontSize(at: 3))
+        editor.textView.selection = NSRange(location: 10, length: 0)
+        editor.coordinator.selectionDidChange()
+        #expect(editor.typingFontSize == editor.fontSize(at: 10))
+    }
+
+    @Test func aNewNoteGetsTheFocus() async {
+        let editor = await makeEditor(startsFocused: true)
+        for _ in 0..<100 where !editor.isFocused { try? await Task.sleep(for: .milliseconds(10)) }
+        #expect(editor.isFocused)
+    }
+
+    #if os(iOS)
+    /// As when the keyboard appears.
+    @Test func theCaretStaysVisibleWhenTheViewGetsSmaller() async throws {
+        let editor = await makeEditor(startsFocused: true)
+        editor.replace(17..<17, with: String(repeating: "\nline", count: 100))
+        editor.layOut()
+        // In the last row on the screen.
+        let textView = editor.textView
+        let point = CGPoint(x: 100, y: textView.contentOffset.y + textView.bounds.height - 60)
+        let position = try #require(textView.closestPosition(to: point))
+        textView.selectedTextRange = textView.textRange(from: position, to: position)
+        textView.frame.size.height = 300
+        editor.layOut()
+        let caret = textView.caretRect(for: position)
+        #expect(caret.minY >= textView.contentOffset.y)
+        #expect(caret.maxY <= textView.contentOffset.y + 300)
+    }
+    #else
+    @Test func theTextFillsTheScrollView() async throws {
+        let editor = await makeEditor()
+        let scrollView = try #require(editor.textView.enclosingScrollView)
+        for width in [500.0, 300, 700] {
+            scrollView.setFrameSize(NSSize(width: width, height: 400))
+            editor.layOut()
+            #expect(editor.textView.frame.width == scrollView.contentSize.width)
+            #expect(editor.textView.frame.height >= scrollView.contentSize.height)
+            #expect(try #require(editor.textView.textContainer).size.width > width - 60)
+        }
+        #expect(editor.textView.drawsBackground)
+    }
+    #endif
 
     @Test func headingsAreLargerAndRestyledWhileTyping() async {
         let editor = await makeEditor()
@@ -80,30 +148,54 @@ private struct Editor {
     let noteID: Note.ID
     let coordinator: EditorCoordinator
     let textView: EditorTextView
+    let window: PlatformWindow
 
-    init(store: NotesStore, noteID: Note.ID) {
+    init(store: NotesStore, noteID: Note.ID, startsFocused: Bool) {
         self.store = store
         self.noteID = noteID
         coordinator = EditorCoordinator(model: NoteEditorModel(store: store, noteID: noteID))
-        textView = EditorTextView(usingTextLayoutManager: true)
-        textView.frame = CGRect(x: 0, y: 0, width: 390, height: 700)
+        let frame = CGRect(x: 0, y: 0, width: 390, height: 700)
         #if os(macOS)
-        textView.allowsUndo = true
+        let (scrollView, textView) = MarkdownTextView.makeScrollView(coordinator: coordinator)
+        textView.startsFocused = startsFocused
+        window = NSWindow(contentRect: frame, styleMask: .titled, backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        scrollView.frame = frame
+        window.contentView?.addSubview(scrollView)
+        #else
+        let textView = MarkdownTextView.makeTextView(coordinator: coordinator)
+        textView.startsFocused = startsFocused
+        textView.frame = frame
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first!
+        window = UIWindow(windowScene: scene)
+        window.rootViewController = UIViewController()
+        window.isHidden = false
+        window.rootViewController?.view.addSubview(textView)
         #endif
-        coordinator.attach(textView)
-        textView.delegate = coordinator
+        self.textView = textView
+        layOut()
     }
 
     var note: Note { store.note(id: noteID)! }
 
     func replace(_ range: Range<Int>, with text: String) {
         textView.replaceAsUser(NSRange(range), with: text)
-        // Text views without a window may not report the end of an edit.
+        // Changes made by code may not be reported to the delegate, unlike those of the user.
         coordinator.textDidChange()
     }
 
     func fontSize(at location: Int) -> CGFloat {
         (textView.storage.attribute(.font, at: location, effectiveRange: nil) as? PlatformFont)?.pointSize ?? 0
+    }
+
+    var typingFontSize: CGFloat { (textView.typingAttributes[.font] as? PlatformFont)?.pointSize ?? 0 }
+
+    var isFocused: Bool {
+        #if os(macOS)
+        window.firstResponder === textView
+        #else
+        textView.isFirstResponder
+        #endif
     }
 
     func layOut() {

@@ -48,11 +48,12 @@ struct MarkdownStyler {
         }
     }
 
-    /// The attributes for text typed into a blank line, or `nil` if the line is not blank.
-    func attributesOfBlankLine(at location: Int, in text: NSAttributedString) -> [NSAttributedString.Key: Any]? {
-        let line = (text.string as NSString).lineAtNewlines(containing: location)
-        guard (text.string as NSString).lineText(line).isEmpty else { return nil }
-        return attributes(openFence(at: line.location, in: text) == .none ? .text : .code, [])
+    /// The attributes for plain text typed into the line at `location`.
+    func typingAttributes(at location: Int, in text: NSAttributedString) -> [NSAttributedString.Key: Any] {
+        let string = text.string as NSString
+        let line = string.lineAtNewlines(containing: location)
+        let content = MarkdownLine(string.lineText(line), in: openFence(at: line.location, in: text))
+        return attributes(content.block, [])
     }
 
     private func storedFence(at location: Int, in text: NSAttributedString) -> OpenFence? {

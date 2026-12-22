@@ -11,8 +11,13 @@ struct MarkdownTextView: NSViewRepresentable {
     func makeCoordinator() -> EditorCoordinator { EditorCoordinator(model: model) }
 
     func makeNSView(context: Context) -> NSScrollView {
-        let textView = EditorTextView(usingTextLayoutManager: true)
+        let (scrollView, textView) = Self.makeScrollView(coordinator: context.coordinator)
         textView.startsFocused = startsFocused
+        return scrollView
+    }
+
+    static func makeScrollView(coordinator: EditorCoordinator) -> (NSScrollView, EditorTextView) {
+        let textView = EditorTextView(usingTextLayoutManager: true)
         textView.isVerticallyResizable = true
         textView.isHorizontallyResizable = false
         textView.autoresizingMask = .width
@@ -27,13 +32,13 @@ struct MarkdownTextView: NSViewRepresentable {
         textView.usesFindBar = true
         textView.isIncrementalSearchingEnabled = true
         textView.allowedWritingToolsResultOptions = .plainText
-        context.coordinator.attach(textView)
-        textView.delegate = context.coordinator
+        coordinator.attach(textView)
+        textView.delegate = coordinator
 
         let scrollView = NSScrollView()
         scrollView.hasVerticalScroller = true
         scrollView.documentView = textView
-        return scrollView
+        return (scrollView, textView)
     }
 
     /// The text belongs to the text view while it is edited, so nothing is ever assigned here.

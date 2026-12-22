@@ -34,20 +34,13 @@ enum MarkdownText {
     /// Empty for lines that consist of markers only, such as rules and code fences.
     static func plainText(ofLine line: String) -> String {
         // Titles and previews are short; this keeps very long lines cheap.
-        var text = String(line.prefix(500)).trimmingCharacters(in: .whitespaces)
-        if text.hasPrefix("```") || text.hasPrefix("~~~") || text.wholeMatch(of: /([-*_])(\s*\1){2,}/) != nil {
-            return ""
-        }
-        while let marker = text.prefixMatch(of: /(#{1,6}|>|[-*+]|\d{1,9}[.)])(\s+|$)|>/) {
-            text.removeSubrange(marker.range)
-        }
-        return text
+        let text = String(line.prefix(500))
+        let markdown = MarkdownLine(text)
+        if markdown.block == .rule || markdown.block == .codeFence { return "" }
+        let characters = Array(text.utf16)
+        let plain = markdown.runs.filter { !$0.style.contains(.marker) }.flatMap { characters[$0.range] }
+        return String(decoding: plain, as: UTF16.self)
             .replacing(/!?\[([^\]]*)\]\([^)]*\)/) { $0.output.1 }
-            .replacing(/`([^`]+)`/) { $0.output.1 }
-            .replacing(/(\*\*|~~)(\S|\S.*?\S)\1/) { $0.output.2 }
-            .replacing(/\*(\S|\S.*?\S)\*/) { $0.output.1 }
-            // Underscores inside of words, as in snake_case, are not emphasis.
-            .replacing(/(^|\W)(__?)([^\s_]|[^\s_].*?[^\s_])\2(?=\W|$)/) { $0.output.1 + $0.output.3 }
             .trimmingCharacters(in: .whitespaces)
     }
 }

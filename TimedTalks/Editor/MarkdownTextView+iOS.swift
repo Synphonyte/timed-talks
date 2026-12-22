@@ -11,8 +11,13 @@ struct MarkdownTextView: UIViewRepresentable {
     func makeCoordinator() -> EditorCoordinator { EditorCoordinator(model: model) }
 
     func makeUIView(context: Context) -> EditorTextView {
-        let textView = EditorTextView(usingTextLayoutManager: true)
+        let textView = Self.makeTextView(coordinator: context.coordinator)
         textView.startsFocused = startsFocused
+        return textView
+    }
+
+    static func makeTextView(coordinator: EditorCoordinator) -> EditorTextView {
+        let textView = EditorTextView(usingTextLayoutManager: true)
         textView.backgroundColor = .clear
         textView.textContainerInset = UIEdgeInsets(top: 12, left: 12, bottom: 24, right: 12)
         textView.alwaysBounceVertical = true
@@ -23,8 +28,8 @@ struct MarkdownTextView: UIViewRepresentable {
             (textView: EditorTextView, _: UITraitCollection) in
             textView.coordinator?.textSizeDidChange()
         }
-        context.coordinator.attach(textView)
-        textView.delegate = context.coordinator
+        coordinator.attach(textView)
+        textView.delegate = coordinator
         return textView
     }
 
@@ -63,14 +68,15 @@ final class EditorTextView: UITextView {
     override func didMoveToWindow() {
         super.didMoveToWindow()
         guard window != nil, startsFocused else { return }
-        startsFocused = false
-        becomeFirstResponder()
+        startsFocused = !becomeFirstResponder()
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         // SwiftUI makes the view smaller when the keyboard appears.
-        if bounds.height < lastHeight, isFirstResponder { scrollRangeToVisible(selectedRange) }
+        if bounds.height < lastHeight, isFirstResponder, let caret = selectedTextRange?.end {
+            scrollRectToVisible(caretRect(for: caret).insetBy(dx: 0, dy: -8), animated: false)
+        }
         lastHeight = bounds.height
     }
 

@@ -139,14 +139,14 @@ struct MarkdownStylerTests {
         #expect(blocks(text) == ["heading(1)"])
     }
 
-    @Test func blankLinesHaveTheirOwnAttributes() {
+    @Test func typedTextLooksLikeItsLine() {
         let text = styled("# Title\n\n```\n\n")
-        func block(at location: Int) -> String? { styler.attributesOfBlankLine(at: location, in: text)?[Self.block] as? String }
-        #expect(block(at: 3) == nil)
+        func block(at location: Int) -> String? { styler.typingAttributes(at: location, in: text)[Self.block] as? String }
+        #expect(block(at: 3) == "heading(1)")
         #expect(block(at: 8) == "text")
         #expect(block(at: 13) == "code")
         #expect(block(at: 14) == "code")
-        #expect(styler.attributesOfBlankLine(at: 0, in: NSAttributedString(string: ""))?[Self.block] as? String == "text")
+        #expect(styler.typingAttributes(at: 0, in: NSAttributedString(string: ""))[Self.block] as? String == "text")
     }
 
     /// Restyling after each edit leads to the same as styling the whole text.

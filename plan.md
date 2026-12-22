@@ -160,7 +160,7 @@ TimedTalks/
     RootView.swift                NavigationSplitView (iPhone: stack, iPad/Mac: sidebar + detail)
   Models/
     Note.swift                    Note, NoteLine, title/preview/markdown derivation
-    MarkdownText.swift            splitting into lines, removing markers for titles
+    MarkdownText.swift            splitting into lines, plain text of a line for titles (uses MarkdownLine)
     TalkTimestamp.swift           whole-minutes value, formatting, parsing, validation
     TimestampConflicts.swift      pure check which timestamps are out of order or duplicate
   Storage/
@@ -707,8 +707,9 @@ Automated (`TimedTalksTests`, Swift Testing; run via `xcodebuild test -scheme Ti
   own saves are not reported as external changes, a blank note is not saved. The cases with
   external changes and remote deletes are added in M5 together with that behaviour; until then
   `NotesRepositoryTests` covers which changes the repository reports.
-- `EditorTextViewTests`: a real text view on iOS and macOS uses TextKit 2, and edits, other line
-  breaks, undo and redo reach the note with the right timestamps.
+- `EditorTextViewTests`: a real text view in a window on iOS and macOS uses TextKit 2, and edits, other
+  line breaks, undo and redo reach the note with the right timestamps; a new note gets the focus; on
+  iOS the caret stays visible when the view gets smaller; on the Mac the text fills the scroll view.
 - `MarkdownStylerTests`: editor styling keeps source characters, code fence changes restyle following
   lines; presenter rendering hides markers, keeps line count, styles blocks.
 - `TimestampConflictsTests`: single typo too low or too high, duplicate, equally large sets
