@@ -1,17 +1,23 @@
 # macOS
 .DS_Store
+._*
 
-# Xcode
+# Xcode — per-user state (workspace layout, breakpoints, scheme selections)
 xcuserdata/
 *.xcuserstate
-*.xcresult
-DerivedData/
+
+# Xcode — build output and artefacts
 build/
+DerivedData/
+*.xcarchive
+*.xcresult
 *.hmap
 *.ipa
 *.dSYM
 *.dSYM.zip
 
 # Swift Package Manager
+# Note: project.xcworkspace/xcshareddata/swiftpm/Package.resolved is intentionally
+# not ignored, so resolved package versions are shared.
 .build/
 .swiftpm/
