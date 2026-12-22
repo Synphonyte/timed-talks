@@ -13,6 +13,8 @@ struct PresentationTimeline: Equatable, Sendable {
         case noText
         /// Timestamps do not strictly increase from top to bottom.
         case conflictingTimestamps
+        /// The layout has no row for a line with a timestamp. `LineGeometry` prevents this.
+        case missingRow(line: Int)
     }
 
     /// Never empty. Times strictly increase. Positions do too, except that the implicit start and a
@@ -24,7 +26,8 @@ struct PresentationTimeline: Equatable, Sendable {
         guard let firstRow = layout.rows.first else { throw .noText }
         var anchors: [Anchor] = []
         for (index, minute) in minutes.enumerated() {
-            guard let minute, let row = layout.firstRow(ofLine: index) else { continue }
+            guard let minute else { continue }
+            guard let row = layout.firstRow(ofLine: index) else { throw .missingRow(line: index) }
             let anchor = Anchor(time: TimeInterval(minute) * 60, position: row.center)
             if let previous = anchors.last, previous.time >= anchor.time {
                 throw .conflictingTimestamps

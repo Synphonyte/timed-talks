@@ -140,6 +140,11 @@ Sync behaviour:
   the time of the last finished import, and "Not syncing" with the reason after an error or without
   an iCloud account. It comes from `NSPersistentCloudKitContainer.eventChangedNotification`, which
   the container underneath SwiftData posts. Opening the presenter never waits for a sync.
+- Apple [confirms](https://developer.apple.com/forums/thread/763876) that this notification works with
+  SwiftData, but only in the developer forum, so the sync smoke test (see M1) must show it arriving. If
+  it does not, the status is derived without it: "Updated" with the time of the last change from
+  another device that `HistoryObserver` led to, and "Not syncing" without an iCloud account
+  (`CKContainer.accountStatus()`). "Syncing…" and errors of single transfers are then not shown.
 
 ## Architecture and file layout
 
@@ -191,6 +196,10 @@ TimedTalksTests/
   TimestampConflictsTests.swift
 ```
 
+M0 also added files that are not listed above. `Spike/`, `PositionCheck.swift` and its tests are thrown
+away; `PresenterTextView.swift` is merged into `MarkdownTextView+iOS.swift` in M4. `RowLayout.swift`,
+`TalkClock.swift` (both with tests) and `DisplayLink.swift` stay as parts of the presenter.
+
 State flow: `NotesStore` owns the loaded notes and is the source of truth. `NoteEditorModel` edits
 the selected note in the store in memory on every change; saves are debounced (~0.4 s) and flushed on
 note switch, view disappearance and `scenePhase` changes (inside a background task, so the write
@@ -230,9 +239,19 @@ rules below apply to both platforms; `UITextView` names stand for their `NSTextV
   also undo and redo, dictation, drag and drop, autocorrection and Writing Tools, for which
   `shouldChangeTextIn` is not called reliably.
 - A line ends only at `\n`. Other line and paragraph breaks (`\r\n`, `\r`, U+2028, U+2029, U+0085)
-  are replaced by `\n` in everything that is typed, pasted or dropped, before it reaches the text
-  storage, and when a note is loaded or adopted from sync. Otherwise TextKit would break paragraphs
-  where the model has none, and one source line would no longer be one layout fragment.
+  are replaced by `\n`. Otherwise TextKit would break paragraphs where the model has none, and one
+  source line would no longer be one layout fragment.
+  - When a note is loaded or adopted from sync, this happens before the text view gets the text.
+  - After an edit, one mechanism covers every source, also dictation, Writing Tools and drag and drop.
+    The storage delegate only remembers the edited range, since changing characters there would
+    invalidate the ranges the undo manager has just recorded. In `textViewDidChange`/`textDidChange`,
+    other breaks in that range are replaced from back to front through the text view's own editing
+    methods (`replace(_:withText:)`, on the Mac `insertText(_:replacementRange:)`). In `\r\n` only
+    the `\r` is removed.
+  - The replacement belongs to the same event as the edit, so the undo manager groups both into one
+    undo step. The reconciler sees it as an ordinary second edit, and geometry is read only after it.
+  - It waits while text is still being composed (`markedTextRange`) or Writing Tools is working
+    (`isWritingToolsActive`), and then runs when that ends, as an undo step of its own.
 - Line-level edits are reconciled in `LineIdentityReconciler` from the exact replaced range and
   replacement text:
   - Principle: ID and timestamp follow the text that survives the edit.
@@ -595,7 +614,8 @@ comes before anything is built on top of it.
   TextKit 2 does not depend on a default.
 - Implement `MarkdownStyler` for the editor subset and wire styling to changed lines.
 - Implement `LineIdentityReconciler` with all edit/join/split/undo/cut-paste rules and tests. Edits
-  come from the text storage delegate; other line breaks are normalised to `\n` on input.
+  come from the text storage delegate; other line breaks are normalised to `\n` right after the edit.
+  Check on a device that this and the edit are undone and redone together, for each input source.
 - Guardrails: never reset text while editing, styling does not touch characters or undo history.
 
 **Done when:** editing feels the same as M1, line IDs are tracked correctly across edits, styling
@@ -638,7 +658,7 @@ exit restores the original note/timestamps.
 - Initialise the CloudKit development schema, review it, and promote it to production before the
   first TestFlight or App Store build.
 - Handle external changes in `NotesStore` and the open editor as described under sync behaviour.
-- Sync status in the note list.
+- Sync status in the note list, from the source that the smoke test has shown to work.
 
 **Done when:** creating, editing and deleting notes, including timestamps, on one device shows up on
 another; offline edits sync later; typing is never interrupted by an incoming change; the sync

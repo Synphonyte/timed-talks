@@ -31,13 +31,16 @@ enum LineGeometry {
             return true
         }
 
-        let found = Set(rows.filter { $0.height > 0 }.map(\.lineIndex))
+        rows.removeAll { $0.height <= 0 }
+        let found = Set(rows.map(\.lineIndex))
         let missing = lineStarts.indices.filter { !found.contains($0) }
         for line in missing {
             let start = lineStarts[line]
             let index = rows.firstIndex { $0.lineIndex > line } ?? rows.count
             let top = index > 0 ? rows[index - 1].maxY : textView.textContainerInset.top
-            let height = index > 0 ? rows[index - 1].height : textView.font?.lineHeight ?? 0
+            // Not higher than the next row, so that the centers stay in order.
+            let neighbours = [index - 1, index].filter(rows.indices.contains).map { rows[$0].height }
+            let height = neighbours.min() ?? UIFont.systemFont(ofSize: UIFont.labelFontSize).lineHeight
             rows.insert(
                 VisualRow(lineIndex: line, characters: start..<start, minY: top, maxY: top + height), at: index)
         }
