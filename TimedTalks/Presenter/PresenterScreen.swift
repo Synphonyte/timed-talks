@@ -52,7 +52,7 @@ struct PresenterScreen: View {
                    systemImage: controller.isRunning ? "pause.fill" : "play.fill") {
                 controller.toggleRunning()
             }
-            .disabled(controller.isCheckingPositions)
+            .disabled(controller.isCheckingPositions || controller.problem != nil)
             Spacer()
             Button("Smaller Text", systemImage: "textformat.size.smaller") { textSize -= 2 }
                 .disabled(textSize <= 16)
@@ -108,7 +108,7 @@ private struct PresenterText: UIViewRepresentable {
     func updateUIView(_ textView: PresenterTextView, context: Context) {}
 
     static func dismantleUIView(_ textView: PresenterTextView, coordinator: PresenterController) {
-        coordinator.close()
+        coordinator.detach(textView)
     }
 }
 #endif

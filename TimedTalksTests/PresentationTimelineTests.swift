@@ -46,6 +46,18 @@ struct PresentationTimelineTests {
         }
     }
 
+    @Test func aTimestampWithoutARowIsAnError() {
+        // Line 1 has no height, so the layout has no row for it.
+        let layout = RowLayout(rows: [
+            VisualRow(lineIndex: 0, characters: 0..<5, minY: 0, maxY: 20),
+            VisualRow(lineIndex: 1, characters: 5..<6, minY: 20, maxY: 20),
+            VisualRow(lineIndex: 2, characters: 6..<9, minY: 20, maxY: 40),
+        ])
+        #expect(throws: PresentationTimeline.BuildError.missingRow(line: 1)) {
+            try PresentationTimeline(layout: layout, minutes: [0, 1, 2])
+        }
+    }
+
     @Test func withoutTimestampsItStaysAtTheFirstRow() throws {
         #expect(try timeline([:]).position(at: 600) == 10)
     }

@@ -28,7 +28,12 @@ final class PresenterController: NSObject, UITextViewDelegate {
     @ObservationIgnored private weak var textView: PresenterTextView?
     @ObservationIgnored private var displayLink: DisplayLink?
     @ObservationIgnored private var clock = TalkClock()
-    @ObservationIgnored private var stepper = ScrollStepper()
+    @ObservationIgnored private var stepper = ScrollStepper() {
+        didSet {
+            let isMoving = stepper.step != nil
+            if isMoving != (oldValue.step != nil) { displayLink?.setFast(isMoving) }
+        }
+    }
     @ObservationIgnored private var session: PresenterSession?
     @ObservationIgnored private var viewport = Viewport(height: 0, contentHeight: 0)
 
@@ -67,6 +72,10 @@ final class PresenterController: NSObject, UITextViewDelegate {
     // MARK: Lifecycle
 
     func attach(_ textView: PresenterTextView) {
+        self.textView?.delegate = nil
+        self.textView?.controller = nil
+        // A new text view has to be laid out even if it has the same size as the previous one.
+        laidOutSize = .zero
         textView.isEditable = false
         textView.isSelectable = false
         textView.scrollsToTop = false
@@ -85,10 +94,14 @@ final class PresenterController: NSObject, UITextViewDelegate {
     }
 
     func startDisplayLink() {
+        displayLink?.stop()
         displayLink = DisplayLink { [weak self] time in self?.tick(at: time) }
+        displayLink?.setFast(stepper.step != nil)
     }
 
-    func close() {
+    /// Does nothing if another text view has already taken the place of this one.
+    func detach(_ textView: PresenterTextView) {
+        guard textView === self.textView else { return }
         displayLink?.stop()
         displayLink = nil
     }
@@ -104,8 +117,18 @@ final class PresenterController: NSObject, UITextViewDelegate {
             self.textSize = textSize
             render()
         } else {
-            textView?.contentInset.bottom = stepper.spaceBelowText(viewportHeight: viewport.height)
+            updateSpaceBelowText()
         }
+    }
+
+    /// Adapts to changed marks. That can move the end of the scrolling range above the current
+    /// offset, which must not look like a manual scroll.
+    private func updateSpaceBelowText() {
+        guard let textView, laidOutSize != .zero else { return }
+        isWritingOffset = true
+        textView.contentInset.bottom = stepper.spaceBelowText(viewportHeight: viewport.height)
+        isWritingOffset = false
+        write(min(textView.contentOffset.y, stepper.maximumOffset(in: viewport)))
     }
 
     // MARK: Layout
@@ -166,6 +189,7 @@ final class PresenterController: NSObject, UITextViewDelegate {
             problem = switch error {
             case .noText: "The note is empty."
             case .conflictingTimestamps: "Some timestamps are not in order."
+            case .missingRow(let line): "The position of line \(line + 1) is not known."
             }
         }
     }
@@ -226,15 +250,12 @@ final class PresenterController: NSObject, UITextViewDelegate {
         }
 
         guard let session, let row = session.currentRow(at: elapsed) else { return }
-        let wasMoving = stepper.step != nil
         if let offset = stepper.nextOffset(
             at: time, offset: knownOffset, currentRowCenter: row.center, in: viewport,
             canStart: clock.isRunning && session.isActive
         ) {
             write(offset)
         }
-        let isMoving = stepper.step != nil
-        if isMoving != wasMoving { displayLink?.setFast(isMoving) }
     }
 
     private func write(_ offset: CGFloat) {
@@ -253,7 +274,6 @@ final class PresenterController: NSObject, UITextViewDelegate {
 
     private func beginInteraction() {
         guard session?.isInteracting == false else { return }
-        if stepper.step != nil { displayLink?.setFast(false) }
         stepper.cancelStep()
         session?.beginInteraction(at: clock.elapsed(at: now()))
     }
