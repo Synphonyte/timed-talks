@@ -15,7 +15,7 @@ presenting device through iCloud.
 - On iPhone and iPad, presenter mode scrolls a note in sync with elapsed time, interpolated smoothly
   between timestamped lines, and adapts to manual scrolling without persisting those corrections.
 - Notes sync between the user's devices through iCloud.
-- SwiftUI, iOS 18+, macOS 15+ (native, no Catalyst), Swift 6, Swift Testing. The app stays in the
+- SwiftUI, iOS 27+, macOS 27+ (native, no Catalyst), Swift 6, Swift Testing. The app stays in the
   existing `TimedTalks/` and `TimedTalksTests/` folders, which the Xcode project picks up
   automatically.
 
@@ -111,6 +111,9 @@ final class NoteRecord {
 - `NotesRepository` (`loadAll()`, `save(_:)`, `delete(id:)`, and a stream of external changes) is
   implemented by `SwiftDataNotesRepository`, a `@ModelActor`. Tests inject an in-memory container
   with sync turned off (`cloudKitDatabase: .none`).
+- External changes are noticed with SwiftData's `HistoryObserver`. It also reports the app's own
+  saves, so after each event the notes are reloaded and compared, and only real differences are
+  passed on.
 - `NotesStore` issues writes strictly in order, so an older version never overwrites a newer one.
   Deleting a note cancels its pending save, so a debounced write cannot bring it back.
 
@@ -240,7 +243,12 @@ rules below apply to both platforms; `UITextView` names stand for their `NSTextV
 
 - Each source line is one paragraph and so one `NSTextLayoutFragment`; its first line fragment is the
   first visual row the presenter needs.
-- Editor: the gutter reads only the fragments in the current viewport, which are always laid out.
+- Editor: the text view subclasses override the viewport layout callbacks that `UITextView` and
+  `NSTextView` offer since iOS 27 / macOS 27 (always calling `super`):
+  `textViewportLayoutControllerWillLayout` clears the list,
+  `textViewportLayoutController(_:configureRenderingSurfaceFor:)` collects the frame of each laid-out
+  line, and `textViewportLayoutControllerDidLayout` reports them. Only visible lines are involved,
+  and their positions are exact.
 - Presenter: before the first frame, and again after every change of width or text size, the whole
   note is laid out (`ensureLayout(for: documentRange)`) and all line positions are read once from top
   to bottom. Content height comes from the last fragment, not from an estimate. The text is read-only
@@ -260,8 +268,7 @@ rules below apply to both platforms; `UITextView` names stand for their `NSTextV
   container inset; `NSTextView` only has a symmetric inset, so the Mac version shifts the text
   container origin and width instead. A SwiftUI overlay draws gutter items from geometry the
   coordinator reports: for each visible source line its rect in the scroll view's coordinate space,
-  recomputed on text change, layout change, selection change and scroll (throttled to visible lines
-  plus one line of buffer).
+  updated by the viewport layout callbacks (see Line geometry) and on selection change.
 - Focused line = the line containing the caret's active end (`textViewDidChangeSelection`); if the
   selection spans lines, the line of the end of the selection. The add button is shown while the text
   view is first responder. Opening the popover moves first responder to its field, so the focused
@@ -419,7 +426,7 @@ presenter mode starts again from the stored values with $\delta = 0$.
 
 ### Mac specifics
 
-- One multiplatform target with native macOS as a destination, macOS 15+, and the same bundle ID, so
+- One multiplatform target with native macOS as a destination, macOS 27+, and the same bundle ID, so
   all devices use the same iCloud container. Mac Catalyst and "Designed for iPad" on the Mac are
   turned off, otherwise the iPad version with presenter mode would also be offered there.
 - The Mac app needs the App Sandbox with outgoing network access and, for sync, the iCloud and push
@@ -438,14 +445,15 @@ presenter mode starts again from the stored values with $\delta = 0$.
 
 ### M0 — Presenter spike
 
+- Raise the deployment target in the Xcode project and the README from iOS 18 to iOS 27.
 - Throwaway-quality presenter with a hard-coded note and timestamps: TextKit 2 text view, anchors,
   curve, display link, manual scroll and rebase. No storage or editor.
 - Check on a real iPhone and iPad: smoothness at slow reading speed, exact line positions, rotation
   and window resizing, a manual scroll during playback by touch, trackpad and mouse wheel.
-- Check TextKit 2 on iOS 18 and iOS 27 with a long note and mixed fonts: every line's position
-  computed up front matches its position once it is on screen (within 1 pt), content height and
-  offset do not jump while scrolling, both also after rotation and text size changes. Include the
-  first line and a blank last line.
+- Check TextKit 2 with a long note and mixed fonts: every line's position computed up front matches
+  its position once it is on screen (within 1 pt), content height and offset do not jump while
+  scrolling, both also after rotation and text size changes. Include the first line and a blank last
+  line.
 
 **Done when:** the scrolling feels right on both devices and line positions are exact, or the
 presenter has been switched to the TextKit 1 fallback. This is the riskiest part of the app, so it
@@ -455,7 +463,8 @@ comes before anything is built on top of it.
 
 - `Note`/`NoteLine`/`TalkTimestamp` models, `NoteRecord`, `SwiftDataNotesRepository`, `NotesStore`
   with debounced, ordered saves. The schema follows the CloudKit rules from the start; sync itself
-  stays off until M5. Add the native Mac destination and turn off multiple windows in the project.
+  stays off until M5. Add the native Mac destination (macOS 27) and turn off multiple windows in the
+  project.
 - `RootView` with `NavigationSplitView`, `NotesListView`, row view, empty state, create/delete/
   confirmation, empty-note discard, basic plain-text editor (`TextEditor` acceptable for this step).
 - Unit tests: repository round-trip/delete/unreadable note, store ordering and flush, delete with a
