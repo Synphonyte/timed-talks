@@ -4,11 +4,11 @@ import UIKit
 
 /// Edits the Markdown source of one note. Give it a new identity to show another note.
 struct MarkdownTextView: UIViewRepresentable {
-    let model: NoteEditorModel
+    let coordinator: EditorCoordinator
     /// Whether the keyboard opens at once.
     let startsFocused: Bool
 
-    func makeCoordinator() -> EditorCoordinator { EditorCoordinator(model: model) }
+    func makeCoordinator() -> EditorCoordinator { coordinator }
 
     func makeUIView(context: Context) -> EditorTextView {
         let textView = Self.makeTextView(coordinator: context.coordinator)
@@ -19,7 +19,9 @@ struct MarkdownTextView: UIViewRepresentable {
     static func makeTextView(coordinator: EditorCoordinator) -> EditorTextView {
         let textView = EditorTextView(usingTextLayoutManager: true)
         textView.backgroundColor = .clear
-        textView.textContainerInset = UIEdgeInsets(top: 12, left: 12, bottom: 24, right: 12)
+        textView.textContainerInset = UIEdgeInsets(
+            top: 12, left: EditorGutter.textStart - textView.textContainer.lineFragmentPadding,
+            bottom: 24, right: 12)
         textView.alwaysBounceVertical = true
         textView.keyboardDismissMode = .interactive
         textView.isFindInteractionEnabled = true
@@ -63,6 +65,58 @@ final class EditorTextView: UITextView {
         replace(textRange, withText: text)
     }
 
+    /// The top and bottom of the caret in content space.
+    var caretRow: ClosedRange<CGFloat>? {
+        guard let caret = selectedTextRange?.end else { return nil }
+        let rect = caretRect(for: caret)
+        guard !rect.isNull, !rect.isInfinite, rect.height > 0 else { return nil }
+        return rect.minY...rect.maxY
+    }
+
+    /// The point in content space that is shown in the top left corner of the view.
+    var visibleOrigin: CGPoint { contentOffset }
+
+    func focus() { becomeFirstResponder() }
+
+    /// UIKit does this by itself when the focus moves to the popover.
+    func endTypingStep() {}
+
+    // MARK: - Gutter
+
+    override func becomeFirstResponder() -> Bool {
+        let result = super.becomeFirstResponder()
+        coordinator?.focusDidChange(to: isFirstResponder)
+        return result
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let result = super.resignFirstResponder()
+        coordinator?.focusDidChange(to: isFirstResponder)
+        return result
+    }
+
+    /// A tap on a gutter item must not move the caret and open the keyboard as well. Scrolling can
+    /// begin anywhere.
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer.view === self, !(gestureRecognizer is UIPanGestureRecognizer),
+           coordinator?.isInGutterItem(gestureRecognizer.location(in: self)) == true { return false }
+        return super.gestureRecognizerShouldBegin(gestureRecognizer)
+    }
+
+    /// VoiceOver does not look inside of a text view, so the gutter items are offered as actions.
+    override var accessibilityCustomActions: [UIAccessibilityCustomAction]? {
+        get {
+            let items = coordinator?.gutterItems ?? []
+            return (super.accessibilityCustomActions ?? []) + items.map { item in
+                UIAccessibilityCustomAction(name: item.accessibilityLabel) { [weak self] _ in
+                    self?.coordinator?.editTimestamp(of: item.id)
+                    return true
+                }
+            }
+        }
+        set { super.accessibilityCustomActions = newValue }
+    }
+
     // MARK: - Layout
 
     override func didMoveToWindow() {
@@ -77,7 +131,8 @@ final class EditorTextView: UITextView {
         // `scrollRectToVisible` does nothing while the view lays out, so set the offset directly.
         let shrunk = bounds.height < lastHeight
         lastHeight = bounds.height
-        guard shrunk, isFirstResponder, let caret = selectedTextRange?.end else { return }
+        // The popover for the timestamp opens the keyboard as well, and belongs to the line of the caret.
+        guard shrunk, isFirstResponder || coordinator?.isEditingTimestamp == true, let caret = selectedTextRange?.end else { return }
         let caretRect = caretRect(for: caret).insetBy(dx: 0, dy: -8)
         let visibleTop = contentOffset.y + adjustedContentInset.top
         let visibleBottom = contentOffset.y + bounds.height
@@ -122,5 +177,6 @@ extension EditorCoordinator: UITextViewDelegate {
     func textViewDidChange(_ textView: UITextView) { textDidChange() }
     func textViewDidChangeSelection(_ textView: UITextView) { selectionDidChange() }
     func textViewWritingToolsDidEnd(_ textView: UITextView) { writingToolsDidEnd() }
+    func scrollViewDidScroll(_ scrollView: UIScrollView) { textDidScroll() }
 }
 #endif

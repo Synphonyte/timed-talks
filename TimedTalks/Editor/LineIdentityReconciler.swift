@@ -8,13 +8,25 @@ struct LineIdentityReconciler {
         case edit, undo, redo
     }
 
+    /// A change of the timestamp of one line, to undo and redo it.
+    struct TimestampChange: Equatable, Sendable {
+        fileprivate var number: Int
+        fileprivate var lineID: NoteLine.ID
+        let before: TalkTimestamp?
+        let after: TalkTimestamp?
+    }
+
     /// The change of the lines made by one edit, for undo and redo.
     private struct Step {
         var index: Int
         var before: [NoteLine]
         var after: [NoteLine]
+        /// The number of the `TimestampChange`, or `nil` if the text was edited.
+        var timestampChange: Int?
 
-        var reversed: Step { Step(index: index, before: after, after: before) }
+        var reversed: Step {
+            Step(index: index, before: after, after: before, timestampChange: timestampChange)
+        }
         var changeInLength: Int { after.textLength - before.textLength }
 
         func apply(to lines: inout [NoteLine]) {
@@ -34,6 +46,7 @@ struct LineIdentityReconciler {
 
     private var undoSteps: [Step] = []
     private var redoSteps: [Step] = []
+    private var lastTimestampChange = 0
     /// The line removed last comes last.
     private var removedLines: [RemovedLine] = []
 
@@ -43,15 +56,62 @@ struct LineIdentityReconciler {
     /// compared with the text instead.
     mutating func update(_ lines: inout [NoteLine], with edit: TextEdit, to text: String, origin: Origin = .edit) {
         let old = lines
-        if origin == .edit || !returnToKnownState(&lines, text: text, origin: origin) {
+        let isKnown = origin != .edit
+            && returnToKnownState(&lines, length: text.utf16.count, origin: origin) { step, candidate in
+                step.timestampChange == nil && candidate.haveText(text)
+            }
+        if !isKnown {
             let step = Self.step(for: edit, in: old, removedLines: removedLines, text: text)
                 ?? Self.step(from: old, to: text.linesAtNewlines, removedLines: removedLines)
             step.apply(to: &lines)
-            undoSteps.append(step)
-            if undoSteps.count > Self.maximumSteps { undoSteps.removeFirst(Self.maximumSteps / 10) }
+            addUndoStep(step)
             redoSteps = []
         }
         rememberRemovedLines(from: old, to: lines)
+    }
+
+    /// Changes the timestamp of one line. The change is a step like an edit of the text, because
+    /// undoing an edit brings back the lines as they were before it, with their timestamps.
+    ///
+    /// Returns `nil` if there is no such line or it has this timestamp already.
+    mutating func setTimestamp(
+        _ timestamp: TalkTimestamp?, of lineID: NoteLine.ID, in lines: inout [NoteLine]
+    ) -> TimestampChange? {
+        guard let line = lines.first(where: { $0.id == lineID }), line.timestamp != timestamp else { return nil }
+        lastTimestampChange += 1
+        let change = TimestampChange(
+            number: lastTimestampChange, lineID: lineID, before: line.timestamp, after: timestamp)
+        addTimestampStep(timestamp, of: lineID, in: &lines, change: change.number)
+        redoSteps = []
+        return change
+    }
+
+    /// Undoes or redoes a change of a timestamp.
+    mutating func revert(_ change: TimestampChange, in lines: inout [NoteLine], origin: Origin) {
+        let old = lines
+        let isKnown = returnToKnownState(&lines, length: lines.fullLength, origin: origin) { step, candidate in
+            step.timestampChange == change.number && candidate.haveSameText(as: old)
+        }
+        guard !isKnown else { return }
+        // Out of order with the edits of the text, which should not occur. It is added as another
+        // step, so that the steps before it still fit together.
+        addTimestampStep(origin == .undo ? change.before : change.after, of: change.lineID, in: &lines, change: 0)
+    }
+
+    private mutating func addTimestampStep(
+        _ timestamp: TalkTimestamp?, of lineID: NoteLine.ID, in lines: inout [NoteLine], change: Int
+    ) {
+        guard let index = lines.firstIndex(where: { $0.id == lineID }) else { return }
+        var line = lines[index]
+        line.timestamp = timestamp
+        let step = Step(index: index, before: [lines[index]], after: [line], timestampChange: change)
+        step.apply(to: &lines)
+        addUndoStep(step)
+    }
+
+    private mutating func addUndoStep(_ step: Step) {
+        undoSteps.append(step)
+        if undoSteps.count > Self.maximumSteps { undoSteps.removeFirst(Self.maximumSteps / 10) }
     }
 
     /// Compares the lines with a new text when it is not known what was edited.
@@ -65,17 +125,21 @@ struct LineIdentityReconciler {
 
     /// Undo and redo lead back to a text that was there before, so its lines are taken from there.
     /// One undo can revert several edits, since the system groups them.
-    private mutating func returnToKnownState(_ lines: inout [NoteLine], text: String, origin: Origin) -> Bool {
+    ///
+    /// `isTarget` gets the step that was reverted last and the lines after that. It is only asked if
+    /// their text has the given UTF-16 length.
+    private mutating func returnToKnownState(
+        _ lines: inout [NoteLine], length: Int, origin: Origin, where isTarget: (Step, [NoteLine]) -> Bool
+    ) -> Bool {
         let steps = origin == .undo ? undoSteps : redoSteps
-        let length = text.utf16.count
         var candidate = lines
-        var candidateLength = lines.textLength + lines.count - 1
+        var candidateLength = lines.fullLength
         for (count, step) in steps.reversed().enumerated() {
             let step = origin == .undo ? step.reversed : step
             guard step.index + step.before.count <= candidate.count else { return false }
             step.apply(to: &candidate)
             candidateLength += step.changeInLength + step.after.count - step.before.count
-            guard candidateLength == length, candidate.haveText(text) else { continue }
+            guard candidateLength == length, isTarget(step, candidate) else { continue }
 
             lines = candidate
             let moved = steps.suffix(count + 1).reversed()
@@ -344,6 +408,13 @@ struct LineIdentityReconciler {
 private extension [NoteLine] {
     /// UTF-16 length without the line breaks.
     var textLength: Int { reduce(0) { $0 + $1.text.utf16.count } }
+
+    /// UTF-16 length of the whole text.
+    var fullLength: Int { textLength + count - 1 }
+
+    func haveSameText(as other: [NoteLine]) -> Bool {
+        count == other.count && zip(self, other).allSatisfy { $0.text.hasSameCharacters(as: $1.text) }
+    }
 
     /// The line and the offset inside of it, or `nil` behind the end.
     func position(at offset: Int) -> (line: Int, offset: Int)? {

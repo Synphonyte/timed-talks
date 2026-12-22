@@ -107,7 +107,7 @@ struct EditorTextViewTests {
             editor.layOut()
             // Not higher either, or a short note could be scrolled.
             #expect(editor.textView.frame.size == scrollView.contentSize)
-            #expect(try #require(editor.textView.textContainer).size.width > width - 60)
+            #expect(try #require(editor.textView.textContainer).size.width == width - 64)
         }
         editor.replace(17..<17, with: String(repeating: "\nline", count: 100))
         editor.layOut()
@@ -137,6 +137,127 @@ struct EditorTextViewTests {
         #expect(editor.note.lines.map(\.text) == ["# Intro", "Hello"])
     }
 
+    // MARK: - Gutter and timestamps
+
+    @Test func theTextStartsNextToTheGutter() async {
+        let editor = await makeEditor()
+        #expect(abs(editor.caretX(at: 0) - EditorGutter.textStart) < 1)
+        #expect(abs(editor.caretX(at: 8) - EditorGutter.textStart) < 1)
+        #expect(EditorGutter.textStart >= EditorGutter.width)
+    }
+
+    @Test func onlyTheFocusedLineOffersTheAddButton() async throws {
+        let editor = await makeEditor()
+        #expect(editor.coordinator.gutterItems.map(\.lineIndex) == [0, 2])
+        editor.textView.focus()
+        editor.select(9)
+        #expect(editor.coordinator.gutterItems.map(\.lineIndex) == [0, 1, 2])
+        #expect(editor.coordinator.gutterItems.map(\.isFocused) == [false, true, false])
+        #expect(editor.coordinator.gutterItems[1].timestamp == nil)
+        // The items are at their rows.
+        for (item, row) in zip(editor.coordinator.gutterItems, editor.coordinator.visibleRows.rows) {
+            #expect(item.center == row.center)
+        }
+        editor.select(15)
+        #expect(editor.coordinator.gutterItems.map(\.lineIndex) == [0, 2])
+        #expect(editor.gutterViews.count == 2)
+    }
+
+    @Test(arguments: ["", "\n", "Hello\n"])
+    func aBlankLastLineOffersTheAddButton(text: String) async throws {
+        let editor = await makeEditor()
+        editor.replace(0..<17, with: "")
+        editor.setTimestamps([0: nil])
+        editor.replace(0..<0, with: text)
+        editor.textView.focus()
+        editor.select(text.utf16.count)
+        editor.layOut()
+        let item = try #require(editor.coordinator.gutterItems.first)
+        #expect(editor.coordinator.gutterItems.count == 1)
+        #expect(item.lineIndex == text.sourceLines.count - 1)
+        #expect(item.timestamp == nil)
+        #expect(item.center > editor.textView.containerTop)
+        let rows = editor.coordinator.visibleRows.rows.filter { $0.lineIndex < item.lineIndex }
+        #expect(rows.allSatisfy { $0.maxY <= item.center })
+    }
+
+    @Test func thePopoverChangesTheTimestamp() async throws {
+        let editor = await makeEditor()
+        let id = note.lines[1].id
+        editor.textView.focus()
+        editor.coordinator.editTimestamp(of: id)
+        let edited = try #require(editor.model.editedLine)
+        #expect(edited.draft.lineIndex == 1)
+        #expect(edited.draft.text == "")
+        // The caret moves to the line, which keeps the focus although the text view may lose it.
+        #expect(editor.textView.selection == NSRange(location: 13, length: 0))
+        editor.coordinator.focusDidChange(to: false)
+        #expect(editor.coordinator.gutterItems.first(where: \.isFocused)?.lineIndex == 1)
+        #expect(editor.model.popoverAnchor.height > 0)
+
+        editor.coordinator.finishTimestamp(of: id, .save(TalkTimestamp(minutes: 3)))
+        #expect(editor.model.editedLine == nil)
+        #expect(editor.note.lines.map(\.timestamp?.minutes) == [1, 3, 5])
+        #expect(editor.isFocused)
+        #expect(editor.coordinator.gutterItems.map(\.timestamp?.minutes) == [1, 3, 5])
+
+        editor.coordinator.editTimestamp(of: id)
+        #expect(editor.model.editedLine?.draft.text == "3")
+        editor.coordinator.finishTimestamp(of: id, .cancel)
+        #expect(editor.note.lines.map(\.timestamp?.minutes) == [1, 3, 5])
+        editor.coordinator.editTimestamp(of: id)
+        editor.coordinator.finishTimestamp(of: id, .remove)
+        #expect(editor.note.lines == note.lines)
+    }
+
+    @Test func conflictsAreShownAndGoAway() async {
+        let editor = await makeEditor()
+        editor.setTimestamps([1: 1])
+        #expect(editor.coordinator.gutterItems.map { $0.conflict != nil } == [false, true, false])
+        #expect(editor.model.conflicts.reasons[1] == .notLater(thanLine: 0, TalkTimestamp(minutes: 1)))
+        // Removing the first line corrects it.
+        editor.replace(0..<8, with: "")
+        #expect(editor.model.conflicts.isEmpty)
+        #expect(editor.note.lines.map(\.timestamp?.minutes) == [1, 5])
+    }
+
+    /// Text edits and timestamps mixed, each in an event of its own as when the user does it.
+    @Test func timestampsAreUndoneInOrderWithTheText() async throws {
+        let editor = await makeEditor()
+        let undoManager = try #require(editor.textView.undoManager)
+        undoManager.groupsByEvent = false
+        func step(_ change: () -> Void) {
+            undoManager.beginUndoGrouping()
+            change()
+            undoManager.endUndoGrouping()
+        }
+        var states = [editor.note.lines]
+        step { editor.replace(13..<13, with: "!") }
+        states.append(editor.note.lines)
+        step { editor.setTimestamps([1: 3]) }
+        states.append(editor.note.lines)
+        #expect(undoManager.undoActionName == "Add Timestamp")
+        step { editor.replace(14..<14, with: "?") }
+        states.append(editor.note.lines)
+        step { editor.setTimestamps([0: nil]) }
+        states.append(editor.note.lines)
+        step { editor.replace(0..<8, with: "") }
+        states.append(editor.note.lines)
+
+        for _ in 0..<2 {
+            for state in states.reversed().dropFirst() {
+                undoManager.undo()
+                #expect(editor.note.lines == state)
+                #expect(editor.textView.storage.string == state.map(\.text).joined(separator: "\n"))
+            }
+            #expect(!undoManager.canUndo)
+            for state in states.dropFirst() {
+                undoManager.redo()
+                #expect(editor.note.lines == state)
+            }
+        }
+    }
+
     @Test func rowsOnTheScreenAreReported() async throws {
         let editor = await makeEditor()
         editor.layOut()
@@ -149,6 +270,7 @@ struct EditorTextViewTests {
 private struct Editor {
     let store: NotesStore
     let noteID: Note.ID
+    let model: NoteEditorModel
     let coordinator: EditorCoordinator
     let textView: EditorTextView
     let window: PlatformWindow
@@ -156,7 +278,8 @@ private struct Editor {
     init(store: NotesStore, noteID: Note.ID, startsFocused: Bool) {
         self.store = store
         self.noteID = noteID
-        coordinator = EditorCoordinator(model: NoteEditorModel(store: store, noteID: noteID))
+        model = NoteEditorModel(store: store, noteID: noteID)
+        coordinator = EditorCoordinator(model: model)
         let frame = CGRect(x: 0, y: 0, width: 390, height: 700)
         #if os(macOS)
         let (scrollView, textView) = MarkdownTextView.makeScrollView(coordinator: coordinator)
@@ -185,6 +308,35 @@ private struct Editor {
         textView.replaceAsUser(NSRange(range), with: text)
         // Changes made by code may not be reported to the delegate, unlike those of the user.
         coordinator.textDidChange()
+    }
+
+    /// Moves the caret.
+    func select(_ location: Int) {
+        textView.selection = NSRange(location: location, length: 0)
+        coordinator.selectionDidChange()
+    }
+
+    /// Minutes by line, through the popover.
+    func setTimestamps(_ minutes: [Int: Int?]) {
+        for (line, minutes) in minutes {
+            let id = note.lines[line].id
+            coordinator.editTimestamp(of: id)
+            coordinator.finishTimestamp(of: id, minutes.map { .save(TalkTimestamp(minutes: $0)) } ?? .remove)
+        }
+    }
+
+    func caretX(at location: Int) -> CGFloat {
+        #if os(macOS)
+        let rect = textView.firstRect(forCharacterRange: NSRange(location: location, length: 0), actualRange: nil)
+        return textView.convert(window.convertFromScreen(rect), from: nil).minX
+        #else
+        return textView.caretRect(for: textView.position(from: textView.beginningOfDocument, offset: location)!).minX
+        #endif
+    }
+
+    /// The views in the gutter.
+    var gutterViews: [Any] {
+        textView.subviews.filter { $0.frame.minX == 0 && $0.frame.width == EditorGutter.width }
     }
 
     func fontSize(at location: Int) -> CGFloat {

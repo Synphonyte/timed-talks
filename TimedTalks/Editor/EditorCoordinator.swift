@@ -5,7 +5,7 @@ import UIKit
 #endif
 
 /// Connects the text view with the note: passes every edit on to the model, replaces line breaks
-/// that the app does not use, and styles the Markdown.
+/// that the app does not use, styles the Markdown, and shows the timestamps next to the lines.
 ///
 /// Works the same on all platforms; `EditorTextView` hides the differences.
 @MainActor
@@ -15,7 +15,9 @@ final class EditorCoordinator: NSObject {
 
     private let model: NoteEditorModel
     private weak var textView: EditorTextView?
-    private var styler = MarkdownStyler.editor()
+    private lazy var styler = MarkdownStyler.editor()
+    private let gutter = EditorGutter()
+    private var hasFocus = false
 
     private var unstyledRange = PendingRange()
     /// May contain line breaks other than `\n`.
@@ -70,7 +72,15 @@ final class EditorCoordinator: NSObject {
             Task { if hasUnfinishedEdit { finishEdit() } }
         }
         updateTypingAttributes()
+        updateGutter()
     }
+
+    func focusDidChange(to hasFocus: Bool) {
+        self.hasFocus = hasFocus
+        updateGutter()
+    }
+
+    func textDidScroll() { updatePopoverAnchor() }
 
     func writingToolsDidEnd() { finishEdit(isWritingToolsActive: false) }
 
@@ -83,12 +93,116 @@ final class EditorCoordinator: NSObject {
 
     func viewportDidLayout(_ fragments: [NSTextLayoutFragment]) {
         guard let textView, let manager = textView.textLayoutManager else { return }
-        let lineStarts = lineStarts ?? LineGeometry.lineStarts(of: textView.storage.string)
-        self.lineStarts = lineStarts
+        let lineStarts = currentLineStarts(in: textView)
         visibleRows = RowLayout(rows: fragments.flatMap {
             LineGeometry.rows(
                 of: $0, manager: manager, containerTop: textView.containerTop, lineStarts: lineStarts)
         })
+        updateGutter()
+    }
+
+    private func currentLineStarts(in textView: EditorTextView) -> [Int] {
+        let starts = lineStarts ?? LineGeometry.lineStarts(of: textView.storage.string)
+        lineStarts = starts
+        return starts
+    }
+
+    // MARK: - Gutter
+
+    var gutterItems: [GutterItem] { gutter.items }
+
+    func isInGutterItem(_ point: CGPoint) -> Bool { gutter.contains(point) }
+
+    /// Whether the popover is open.
+    var isEditingTimestamp: Bool { model.editedLine != nil }
+
+    /// The line of the caret. While the popover is open the text view has no focus, but the line keeps it.
+    private func focusedLine(in textView: EditorTextView) -> Int? {
+        if let editedLine = model.editedLine { return editedLine.draft.lineIndex }
+        return hasFocus ? caretLine(in: textView) : nil
+    }
+
+    private func caretLine(in textView: EditorTextView) -> Int {
+        let selection = textView.selection
+        let caret = selection.location + selection.length
+        let starts = currentLineStarts(in: textView)
+        return (starts.firstIndex { $0 > caret } ?? starts.count) - 1
+    }
+
+    private func updateGutter() {
+        guard let textView else { return }
+        let lines = model.lines
+        let focusedLine = focusedLine(in: textView)
+        var rows = visibleRows.rows
+        // TextKit may report no row for a blank last line, and has none for a text without characters.
+        if let focusedLine, focusedLine == lines.count - 1, lines[focusedLine].text.isEmpty,
+           rows.isEmpty ? focusedLine == 0 : rows.last?.lineIndex == focusedLine - 1,
+           let caret = textView.caretRow {
+            let end = textView.storage.length
+            rows.append(VisualRow(
+                lineIndex: focusedLine, characters: end..<end, minY: caret.lowerBound, maxY: caret.upperBound))
+        }
+        let items = GutterItem.items(
+            rows: rows, lines: lines, conflicts: model.conflicts, focusedLine: focusedLine)
+        gutter.show(items, in: textView) { [weak self] in self?.editTimestamp(of: $0) }
+        updatePopoverAnchor()
+    }
+
+    private func updatePopoverAnchor() {
+        guard let id = model.editedLine?.id, let textView,
+              let item = gutter.items.first(where: { $0.id == id }) else { return }
+        let origin = textView.visibleOrigin
+        let anchor = EditorGutter.frame(of: item).offsetBy(dx: -origin.x, dy: -origin.y)
+        if anchor != model.popoverAnchor { model.popoverAnchor = anchor }
+    }
+
+    // MARK: - Timestamps
+
+    /// Opens the popover.
+    func editTimestamp(of lineID: NoteLine.ID) {
+        guard let textView, model.editedLine == nil else { return }
+        if textView.isComposing { textView.unmarkText() }
+        guard let line = model.editedLine(id: lineID) else { return }
+        if caretLine(in: textView) != line.draft.lineIndex {
+            let start = currentLineStarts(in: textView)[line.draft.lineIndex]
+            let length = model.lines[line.draft.lineIndex].text.utf16.count
+            textView.selection = NSRange(location: start + length, length: 0)
+        }
+        model.editedLine = line
+        updateGutter()
+    }
+
+    /// Closes the popover and continues with the text.
+    func finishTimestamp(of lineID: NoteLine.ID, _ result: TimestampPopover.Result) {
+        // Closing reports a second time that it is closed.
+        guard model.editedLine?.id == lineID else { return }
+        model.editedLine = nil
+        switch result {
+        case .save(let timestamp): setTimestamp(timestamp, of: lineID)
+        case .remove: setTimestamp(nil, of: lineID)
+        case .cancel: break
+        }
+        textView?.focus()
+        updateGutter()
+    }
+
+    private func setTimestamp(_ timestamp: TalkTimestamp?, of lineID: NoteLine.ID) {
+        guard let change = model.setTimestamp(timestamp, of: lineID) else { return }
+        textView?.endTypingStep()
+        registerUndo(of: change, origin: .undo)
+    }
+
+    /// In the same undo manager as the edits of the text, so that everything is undone in order.
+    private func registerUndo(of change: LineIdentityReconciler.TimestampChange, origin: LineIdentityReconciler.Origin) {
+        guard let undoManager = textView?.undoManager else { return }
+        undoManager.registerUndo(withTarget: self) { coordinator in
+            coordinator.model.revert(change, origin: origin)
+            // While undoing this is registered to redo, and the other way around.
+            coordinator.registerUndo(of: change, origin: origin == .undo ? .redo : .undo)
+            coordinator.updateGutter()
+        }
+        undoManager.setActionName(
+            change.before == nil ? "Add Timestamp" : change.after == nil ? "Remove Timestamp" : "Change Timestamp")
     }
 
     // MARK: - After an edit

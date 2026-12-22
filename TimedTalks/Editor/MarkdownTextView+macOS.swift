@@ -4,11 +4,11 @@ import SwiftUI
 
 /// Edits the Markdown source of one note. Give it a new identity to show another note.
 struct MarkdownTextView: NSViewRepresentable {
-    let model: NoteEditorModel
+    let coordinator: EditorCoordinator
     /// Whether the note can be typed into at once.
     let startsFocused: Bool
 
-    func makeCoordinator() -> EditorCoordinator { EditorCoordinator(model: model) }
+    func makeCoordinator() -> EditorCoordinator { coordinator }
 
     func makeNSView(context: Context) -> NSScrollView {
         let (scrollView, textView) = Self.makeScrollView(coordinator: context.coordinator)
@@ -23,7 +23,8 @@ struct MarkdownTextView: NSViewRepresentable {
         textView.autoresizingMask = .width
         textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
         textView.textContainer?.widthTracksTextView = true
-        textView.textContainerInset = NSSize(width: 12, height: 12)
+        // Half of the space on both sides together; `textContainerOrigin` moves most of it to the left.
+        textView.textContainerInset = NSSize(width: (textView.textLeft + 12) / 2, height: 12)
         // Pasted text loses its formatting. The Markdown styling is not affected.
         textView.isRichText = false
         textView.usesFontPanel = false
@@ -67,6 +68,64 @@ final class EditorTextView: NSTextView {
     /// Like typing, so that it can be undone.
     func replaceAsUser(_ range: NSRange, with text: String) {
         insertText(text, replacementRange: range)
+    }
+
+    /// The top and bottom of the caret in content space.
+    var caretRow: ClosedRange<CGFloat>? {
+        guard let window else { return nil }
+        let caret = NSRange(location: selection.location + selection.length, length: 0)
+        let rect = convert(window.convertFromScreen(firstRect(forCharacterRange: caret, actualRange: nil)), from: nil)
+        return rect.height > 0 ? rect.minY...rect.maxY : nil
+    }
+
+    /// The point in content space that is shown in the top left corner of the scroll view.
+    var visibleOrigin: CGPoint { enclosingScrollView?.contentView.bounds.origin ?? .zero }
+
+    func focus() { window?.makeFirstResponder(self) }
+
+    /// Otherwise text typed later would be undone together with the text typed before.
+    func endTypingStep() { breakUndoCoalescing() }
+
+    // MARK: - Gutter
+
+    fileprivate var textLeft: CGFloat { EditorGutter.textStart - (textContainer?.lineFragmentPadding ?? 0) }
+
+    /// The inset is always the same on both sides, but only the left side has a gutter.
+    override var textContainerOrigin: NSPoint { NSPoint(x: textLeft, y: super.textContainerOrigin.y) }
+
+    override func becomeFirstResponder() -> Bool {
+        let result = super.becomeFirstResponder()
+        if result { coordinator?.focusDidChange(to: true) }
+        return result
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let result = super.resignFirstResponder()
+        if result { coordinator?.focusDidChange(to: false) }
+        return result
+    }
+
+    /// The items are buttons, not text.
+    override func mouseMoved(with event: NSEvent) {
+        if isInGutterItem(event) { NSCursor.arrow.set() } else { super.mouseMoved(with: event) }
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        if isInGutterItem(event) { NSCursor.arrow.set() } else { super.cursorUpdate(with: event) }
+    }
+
+    private func isInGutterItem(_ event: NSEvent) -> Bool {
+        coordinator?.isInGutterItem(convert(event.locationInWindow, from: nil)) == true
+    }
+
+    /// The gutter items for VoiceOver, which reads the text view as one element.
+    override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
+        (super.accessibilityCustomActions() ?? []) + (coordinator?.gutterItems ?? []).map { item in
+            NSAccessibilityCustomAction(name: item.accessibilityLabel) { [weak self] in
+                self?.coordinator?.editTimestamp(of: item.id)
+                return true
+            }
+        }
     }
 
     // MARK: - Layout

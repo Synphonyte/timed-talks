@@ -163,6 +163,74 @@ struct LineIdentityReconcilerTests {
         #expect(editor.state == "x@5")
     }
 
+    // MARK: - Undo of timestamps
+
+    @Test func timestampsAreUndoneInOrderWithTheText() {
+        var editor = Editor("one|two@2")
+        editor.insert("x", at: 0)
+        editor.setTimestamp(1, ofLine: 0)
+        editor.insert("y", at: 0)
+        editor.setTimestamp(nil, ofLine: 1)
+        editor.setTimestamp(3, ofLine: 0)
+        let states = ["yxone@3|two", "yxone@1|two", "yxone@1|two@2", "xone@1|two@2", "xone|two@2", "one|two@2"]
+        #expect(editor.state == states[0])
+        for _ in 0..<2 {
+            for state in states.dropFirst() {
+                editor.undo()
+                #expect(editor.state == state)
+            }
+            for state in states.reversed().dropFirst() {
+                editor.redo()
+                #expect(editor.state == state)
+            }
+        }
+    }
+
+    @Test func undoingAnEditKeepsATimestampSetBefore() {
+        var editor = Editor("one|two")
+        editor.setTimestamp(1, ofLine: 0)
+        editor.replace("one\ntwo", with: "")
+        editor.undo()
+        #expect(editor.state == "one@1|two")
+        editor.undo()
+        #expect(editor.state == "one|two")
+    }
+
+    /// The timestamp stays with its line when lines are added above.
+    @Test func aTimestampIsUndoneOnItsLine() {
+        var editor = Editor("one|two")
+        editor.setTimestamp(5, ofLine: 1)
+        editor.insert("new\n", at: 0)
+        editor.undo(steps: 1)
+        editor.undo(steps: 1)
+        #expect(editor.state == "one|two")
+        editor.redo()
+        #expect(editor.state == "one|two@5")
+    }
+
+    /// Text views may join text typed before and after the change into one step.
+    @Test func anUndoOutOfOrderStillEndsAtTheStart() {
+        var lines = [NoteLine(text: "a")]
+        var reconciler = LineIdentityReconciler()
+        reconciler.update(&lines, with: TextEdit(range: 1..<1, replacement: "b"), to: "ab")
+        let change = reconciler.setTimestamp(TalkTimestamp(minutes: 5), of: lines[0].id, in: &lines)!
+        reconciler.update(&lines, with: TextEdit(range: 2..<2, replacement: "c"), to: "abc")
+        reconciler.revert(change, in: &lines, origin: .undo)
+        #expect(Editor.describe(lines) == "abc")
+        reconciler.update(&lines, with: TextEdit(range: 1..<3, replacement: ""), to: "a", origin: .undo)
+        #expect(Editor.describe(lines) == "a")
+        reconciler.update(&lines, with: TextEdit(range: 1..<1, replacement: "bc"), to: "abc", origin: .redo)
+        reconciler.revert(change, in: &lines, origin: .redo)
+        #expect(Editor.describe(lines) == "abc@5")
+    }
+
+    @Test func settingTheSameTimestampIsNoChange() {
+        var lines = [NoteLine(text: "a", timestamp: TalkTimestamp(minutes: 5))]
+        var reconciler = LineIdentityReconciler()
+        #expect(reconciler.setTimestamp(TalkTimestamp(minutes: 5), of: lines[0].id, in: &lines) == nil)
+        #expect(reconciler.setTimestamp(nil, of: UUID(), in: &lines) == nil)
+    }
+
     // MARK: - Line breaks
 
     @Test func otherLineBreaksAreReplacedByASecondEdit() {
@@ -224,7 +292,11 @@ struct LineIdentityReconcilerTests {
             .joined(separator: "|"))
         let original = editor.lines
         var clipboard = ""
-        for _ in 0..<150 {
+        for round in 0..<150 {
+            if random.next() % 4 == 0 {
+                editor.setTimestamp(
+                    random.next() % 3 == 0 ? nil : 100 + round, ofLine: Int(random.next() % UInt64(editor.lines.count)))
+            }
             let before = editor.lines
             let offset = Int(random.next() % UInt64(editor.length + 1))
             let length = Int(random.next() % 4 == 0 ? random.next() % 30 : random.next() % 3)
@@ -260,8 +332,14 @@ private struct Editor {
     private(set) var text: String
     private(set) var lines: [NoteLine]
     private var reconciler = LineIdentityReconciler()
-    private var undoEdits: [TextEdit] = []
-    private var redoEdits: [TextEdit] = []
+    private enum Change {
+        case text(TextEdit)
+        case timestamp(LineIdentityReconciler.TimestampChange)
+    }
+
+    /// What has to be done to undo or redo.
+    private var undoEdits: [Change] = []
+    private var redoEdits: [Change] = []
 
     init(_ description: String) {
         lines = description.components(separatedBy: "|").map {
@@ -298,11 +376,18 @@ private struct Editor {
     }
 
     mutating func edit(_ range: Range<Int>, with replacement: String) {
-        undoEdits.append(change(range, to: replacement, origin: .edit))
+        undoEdits.append(.text(change(range, to: replacement, origin: .edit)))
         redoEdits = []
     }
 
-    /// Reverts several edits, which the text view reports as one.
+    mutating func setTimestamp(_ minutes: Int?, ofLine index: Int) {
+        let timestamp = minutes.map { TalkTimestamp(minutes: $0) }
+        guard let change = reconciler.setTimestamp(timestamp, of: lines[index].id, in: &lines) else { return }
+        undoEdits.append(.timestamp(change))
+        redoEdits = []
+    }
+
+    /// Reverts several edits, which the text view reports as one if only text was edited.
     mutating func undo(steps: Int = 1) { revert(steps, from: \.undoEdits, to: \.redoEdits, origin: .undo) }
     mutating func redo(steps: Int = 1) { revert(steps, from: \.redoEdits, to: \.undoEdits, origin: .redo) }
 
@@ -314,16 +399,29 @@ private struct Editor {
     }
 
     private mutating func revert(
-        _ steps: Int, from source: WritableKeyPath<Editor, [TextEdit]>, to target: WritableKeyPath<Editor, [TextEdit]>,
+        _ steps: Int, from source: WritableKeyPath<Editor, [Change]>, to target: WritableKeyPath<Editor, [Change]>,
         origin: LineIdentityReconciler.Origin
     ) {
-        let old = text
         var new = text
+        var hasEdits = false
         for _ in 0..<steps {
-            let edit = self[keyPath: source].removeLast()
-            self[keyPath: target].append(Self.inverse(of: edit, in: new))
-            new = Self.apply(edit, to: new)
+            switch self[keyPath: source].removeLast() {
+            case .text(let edit):
+                self[keyPath: target].append(.text(Self.inverse(of: edit, in: new)))
+                new = Self.apply(edit, to: new)
+                hasEdits = true
+            case .timestamp(let change):
+                if hasEdits { revertText(to: new, origin: origin) }
+                hasEdits = false
+                self[keyPath: target].append(.timestamp(change))
+                reconciler.revert(change, in: &lines, origin: origin)
+            }
         }
+        if hasEdits { revertText(to: new, origin: origin) }
+    }
+
+    private mutating func revertText(to new: String, origin: LineIdentityReconciler.Origin) {
+        let old = text
         // One edit from the first to the last difference.
         let a = Array(old.utf16), b = Array(new.utf16)
         let head = zip(a, b).prefix { $0 == $1 }.count
