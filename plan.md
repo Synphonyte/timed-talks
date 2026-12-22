@@ -38,7 +38,7 @@ rich-text formatting toolbar, Markdown file export/import, Recently Deleted, wat
 | Presenter scrolling | The text stands still and moves in steps: when the estimated current row reaches the lower third, it is scrolled to the upper third in 0.8 s | Text in constant slow motion is hard to read. |
 | Presenter mechanics | Reuse the same text view read-only; a `CADisplayLink` drives `contentOffset` during a step | Exact row offsets after laying out the whole note, full control over a step (it can be interrupted at any moment), and easy detection of manual scrolling versus programmatic scrolling. |
 | Current row marker | None | Decided by the user: the estimated current row is not marked on the screen. |
-| Current row estimate | Linear interpolation between timestamped lines | The estimate is never shown directly, so a smooth curve would add complexity without a visible benefit. Linear is simple, never runs backwards, and every position belongs to exactly one time. |
+| Current row estimate | Linear interpolation between timestamped lines | The estimate is never shown directly, so a smooth curve would add complexity without a visible benefit. Linear is simple, never runs backwards, and every position belongs to exactly one time (one exception: a wait on the first row, see Schedule math). |
 | Manual scroll in presenter | Rebase the schedule by shifting the session's timestamps in memory by as much as the text was moved | The place the user leaves becomes "now", and the gaps to upcoming timestamps are preserved. Small scrolls have small effects. The note itself is never modified. |
 
 ## Data model
@@ -559,6 +559,8 @@ presenter mode starts again from the stored values with $\delta = 0$.
   step, grace period after a manual scroll, size of the reading zone (also in landscape on iPhone,
   where only a few rows fit), exact line positions, rotation and window resizing, a manual scroll
   during playback by touch, trackpad and mouse wheel.
+- Also check there: a step runs at 120 Hz on an iPhone with a 120 Hz display, and leaving the app
+  during a talk and returning continues it at the right place.
 - Check TextKit 2 with a long note and mixed fonts: every row's position computed up front matches
   its position once it is on screen (within 1 pt), content height and offset do not jump while
   scrolling, both also after rotation and text size changes. Include the first line and a blank last
