@@ -74,10 +74,24 @@ final class EditorTextView: UITextView {
     override func layoutSubviews() {
         super.layoutSubviews()
         // SwiftUI makes the view smaller when the keyboard appears.
-        if bounds.height < lastHeight, isFirstResponder, let caret = selectedTextRange?.end {
-            scrollRectToVisible(caretRect(for: caret).insetBy(dx: 0, dy: -8), animated: false)
-        }
+        // `scrollRectToVisible` does nothing while the view lays out, so set the offset directly.
+        let shrunk = bounds.height < lastHeight
         lastHeight = bounds.height
+        guard shrunk, isFirstResponder, let caret = selectedTextRange?.end else { return }
+        let caretRect = caretRect(for: caret).insetBy(dx: 0, dy: -8)
+        let visibleTop = contentOffset.y + adjustedContentInset.top
+        let visibleBottom = contentOffset.y + bounds.height
+        let maxOffset = max(
+            -adjustedContentInset.top, contentSize.height + adjustedContentInset.bottom - bounds.height)
+        let y: CGFloat
+        if caretRect.minY < visibleTop {
+            y = max(-adjustedContentInset.top, caretRect.minY - adjustedContentInset.top)
+        } else if caretRect.maxY > visibleBottom {
+            y = min(maxOffset, caretRect.maxY - bounds.height)
+        } else {
+            return
+        }
+        setContentOffset(CGPoint(x: contentOffset.x, y: y), animated: false)
     }
 
     override func textViewportLayoutControllerWillLayout(
