@@ -38,6 +38,10 @@ struct MarkdownTextView: NSViewRepresentable {
         let scrollView = NSScrollView()
         scrollView.hasVerticalScroller = true
         scrollView.documentView = textView
+        scrollView.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(
+            textView, selector: #selector(EditorTextView.visibleAreaDidChange),
+            name: NSView.boundsDidChangeNotification, object: scrollView.contentView)
         return (scrollView, textView)
     }
 
@@ -85,6 +89,8 @@ final class EditorTextView: NSTextView {
 
     /// Otherwise text typed later would be undone together with the text typed before.
     func endTypingStep() { breakUndoCoalescing() }
+
+    @objc fileprivate func visibleAreaDidChange(_ notification: Notification) { coordinator?.textDidScroll() }
 
     // MARK: - Gutter
 

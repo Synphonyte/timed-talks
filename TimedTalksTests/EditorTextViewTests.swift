@@ -212,6 +212,18 @@ struct EditorTextViewTests {
         #expect(editor.note.lines == note.lines)
     }
 
+    @Test func thePopoverFollowsItsLineWhileScrolling() async throws {
+        let editor = await makeEditor()
+        editor.replace(17..<17, with: String(repeating: "\nline", count: 100))
+        editor.layOut()
+        editor.coordinator.editTimestamp(of: note.lines[2].id)
+        let before = editor.model.popoverAnchor
+        editor.scroll(to: 20)
+        #expect(abs(editor.model.popoverAnchor.minY - (before.minY - 20)) < 0.5)
+        editor.scroll(to: 0)
+        #expect(abs(editor.model.popoverAnchor.minY - before.minY) < 0.5)
+    }
+
     @Test func conflictsAreShownAndGoAway() async {
         let editor = await makeEditor()
         editor.setTimestamps([1: 1])
@@ -318,6 +330,16 @@ private struct Editor {
         coordinator.selectionDidChange()
     }
 
+    /// The offset is relative to the first position.
+    func scroll(to offset: CGFloat) {
+        #if os(macOS)
+        let clipView = textView.enclosingScrollView!.contentView
+        clipView.scroll(to: NSPoint(x: 0, y: offset))
+        #else
+        textView.contentOffset.y = offset - textView.adjustedContentInset.top
+        #endif
+    }
+
     /// Minutes by line, through the popover.
     func setTimestamps(_ minutes: [Int: Int?]) {
         for (line, minutes) in minutes {
@@ -327,12 +349,13 @@ private struct Editor {
         }
     }
 
+    /// Where text would be inserted. On iOS this is the middle of the caret.
     func caretX(at location: Int) -> CGFloat {
         #if os(macOS)
         let rect = textView.firstRect(forCharacterRange: NSRange(location: location, length: 0), actualRange: nil)
         return textView.convert(window.convertFromScreen(rect), from: nil).minX
         #else
-        return textView.caretRect(for: textView.position(from: textView.beginningOfDocument, offset: location)!).minX
+        return textView.caretRect(for: textView.position(from: textView.beginningOfDocument, offset: location)!).midX
         #endif
     }
 

@@ -18,14 +18,18 @@ struct TimestampDraft: Equatable, Sendable {
         text = existing.map { String($0.minutes) } ?? ""
     }
 
-    /// Whether a text can be in the field at all: only digits, or nothing.
-    static func accepts(_ text: String) -> Bool {
+    /// What the field shows after the user changed its text from `old` to `new`: only digits, or
+    /// nothing. Spaces around a pasted number are removed, any other change is rejected.
+    static func fieldText(changing old: String, to new: String) -> String {
+        let text = new.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
             _ = try TalkTimestamp(input: text)
-            return true
+        } catch .notAWholeNumber {
+            return old
         } catch {
-            return error != .notAWholeNumber
+            // Empty or too large, which the user can still correct.
         }
+        return text
     }
 
     /// `nil` as long as it cannot be saved.

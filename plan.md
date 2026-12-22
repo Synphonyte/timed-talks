@@ -368,7 +368,7 @@ rules below apply to both platforms; `UITextView` names stand for their `NSTextV
   - Save/Add button disabled while the value is not a whole number from 0 to 999; inline validation
     message. A value that would be a conflict can be saved, but the popover already says so while it
     is typed.
-  - "Remove timestamp" destructive button when editing an existing timestamp.
+  - "Remove Timestamp" destructive button when editing an existing timestamp.
   - Accessibility labels with the line number and value; chips remain reachable with Dynamic Type
     (cap the gutter font scaling). VoiceOver treats a text view as one element, so the gutter items
     are also offered as its custom actions.

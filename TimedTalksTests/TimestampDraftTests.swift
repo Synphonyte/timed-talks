@@ -18,8 +18,16 @@ struct TimestampDraftTests {
     }
 
     @Test func onlyDigitsCanBeTyped() {
-        for text in ["", "1", "1234"] { #expect(TimestampDraft.accepts(text)) }
-        for text in ["-", "1.", "1:30", "a"] { #expect(!TimestampDraft.accepts(text)) }
+        for text in ["", "1", "1234"] { #expect(TimestampDraft.fieldText(changing: "7", to: text) == text) }
+        for text in ["-", "7.", "1:30", "a", "1 2"] {
+            #expect(TimestampDraft.fieldText(changing: "7", to: text) == "7")
+        }
+    }
+
+    @Test func spacesDoNotStayInTheField() {
+        #expect(TimestampDraft.fieldText(changing: "", to: " ") == "")
+        #expect(TimestampDraft.fieldText(changing: "7", to: "7 ") == "7")
+        #expect(TimestampDraft.fieldText(changing: "", to: " 12\n") == "12")
     }
 
     @Test func stepsAreOneMinute() {

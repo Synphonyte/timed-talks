@@ -43,11 +43,11 @@ struct TimestampPopover: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
+            if draft.existing != nil {
+                Button("Remove Timestamp", role: .destructive) { finish(.remove) }
+            }
+
             HStack {
-                if draft.existing != nil {
-                    Button("Remove", role: .destructive) { finish(.remove) }
-                        .accessibilityLabel("Remove timestamp")
-                }
                 Spacer()
                 Button("Cancel", role: .cancel) { finish(.cancel) }
                     .keyboardShortcut(.cancelAction)
@@ -59,9 +59,10 @@ struct TimestampPopover: View {
         .padding()
         .frame(minWidth: 280, idealWidth: 300, maxWidth: 360)
         .onChange(of: draft.text) { old, new in
-            if !TimestampDraft.accepts(new) {
+            let text = TimestampDraft.fieldText(changing: old, to: new)
+            if text != new {
                 selection = nil
-                draft.text = old
+                draft.text = text
             }
         }
         .onAppear {
